@@ -106,3 +106,42 @@ test('a trusted publisher skips the cost and the rate limit, but not the signatu
   c.close()
   await relay.close()
 })
+
+test('the room rations new sessions, connections, messages and how many sessions one key can hold', async () => {
+  const { startRoom } = await import('../src/room/server.js')
+  const { visitRoom } = await import('../src/room/client.js')
+  const { nonce } = await import('../src/core/bytes.js')
+  const visit = (roomUrl: string, id = createIdentity(), session = nonce(24)) =>
+    visitRoom({ roomUrl, identity: id, session, peer: createIdentity().did, beacon: beacon('x', undefined, id), mandate: { side: 'pay', currency: 'NOK', limit: 10 } })
+
+  // New sessions per address.
+  let room = await startRoom({ identity: createIdentity(), sessionsPerMinute: 3 })
+  for (let i = 0; i < 3; i++) assert.equal((await visit(room.url)).status, 'waiting')
+  await assert.rejects(visit(room.url), /rate limited/)
+  await room.close()
+
+  // Unfinished sessions per key. Coming back to one of them is always allowed.
+  room = await startRoom({ identity: createIdentity(), maxSessionsPerParty: 2 })
+  const greedy = createIdentity()
+  const first = nonce(24)
+  await visit(room.url, greedy, first)
+  await visit(room.url, greedy)
+  await assert.rejects(visit(room.url, greedy), /too many unfinished sessions/)
+  assert.equal((await visit(room.url, greedy, first).catch((e) => e.message)), 'the room refused: your mandate for this session is already set') // a different peer was named: still refused, but not for the cap
+  assert.equal(room.stats().sessions, 2)
+  await room.close()
+
+  // Connections per address, and messages per connection.
+  room = await startRoom({ identity: createIdentity(), maxConnectionsPerAddress: 2, messageBurst: 5, messagesPerSecond: 1 })
+  const open = () => new Promise<WebSocket>((resolve, reject) => { const ws = new WebSocket(room.url); ws.once('message', () => resolve(ws)); ws.once('close', () => reject(new Error('closed'))); ws.once('error', () => {}) })
+  const [a, b] = [await open(), await open()]
+  await assert.rejects(open(), /closed/)
+  const replies: string[] = []
+  a.on('message', (m) => replies.push(JSON.parse(m.toString()).reason ?? ''))
+  for (let i = 0; i < 12; i++) a.send(JSON.stringify({ t: 'status', session: 'none' }))
+  await new Promise((r) => setTimeout(r, 200))
+  assert.ok(replies.filter((r) => r === 'rate limited').length >= 6)
+  a.close()
+  b.close()
+  await room.close()
+})

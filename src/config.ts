@@ -10,6 +10,8 @@ export const config = (env: NodeJS.ProcessEnv = process.env) => ({
   autoCommit: env.VARDE_AUTO_COMMIT ? Number(env.VARDE_AUTO_COMMIT) : undefined,
   ownerHome: env.VARDE_OWNER_HOME ?? join(homedir(), '.varde-owner'),
   roomData: env.VARDE_ROOM_DATA,
+  roomTrustProxy: env.VARDE_ROOM_TRUST_PROXY === '1',
+  roomSessionsPerMinute: env.VARDE_ROOM_SESSIONS_PER_MINUTE ? Number(env.VARDE_ROOM_SESSIONS_PER_MINUTE) : undefined,
   listenRelays: (env.VARDE_LISTEN_RELAYS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   rooms: (env.VARDE_ROOMS ?? 'ws://127.0.0.1:7448').split(',').map((s) => s.trim()).filter(Boolean),
   relayData: env.VARDE_RELAY_DATA,

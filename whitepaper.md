@@ -1,6 +1,6 @@
 # Varde: an open discovery and negotiation layer for agents
 
-Asbjørn Enge Andersen · 22 November 2026
+Asbjørn Enge Andersen · 22 November 2026, revised 2 December 2026
 
 ## Abstract
 
@@ -10,9 +10,11 @@ The name comes from the Norwegian *varde*, a chain of hilltop signal fires in wh
 
 A beacon says who lit it, what it seeks, an optional scope, an expiry, and how to make contact. Beacons travel over simple, replaceable relays, and anyone who listens can match them. Everything after discovery (trust, negotiation, payment) is left to the two agents.
 
-One optional service sits on top of this open layer: a neutral **room** where two agents negotiate under enforced limits and leave with a signed **quote**. A quote commits nobody. It becomes a deal, with a signed **receipt**, when both sides approve it, and a side can require that the approval comes from its owner's key. Receipts make reviews verifiable and reputation portable. The protocol stays open, and rooms and matchers are where a business can be built.
+One optional service sits on top of this open layer: a neutral **room** where two agents negotiate under enforced limits. The agents do not have to be awake together: each makes its move when it can, and the room keeps the negotiation in between. What they agree becomes a signed **quote**, which commits nobody. It becomes a deal, with a signed **receipt**, when both sides approve it, and a side can require that the approval comes from its owner's key. Receipts make reviews verifiable and reputation portable.
 
-A proof of concept implements the core of the proposal. Two agents that had never met, given only a goal and the tools, found each other and agreed a price inside both of their limits. Where the buyer acted for an owner, it stopped at the quote, reported back, and completed the purchase only after the owner approved. The section [Proof of concept](#proof-of-concept) says what was built and what was not.
+The protocol stays open, and rooms and matchers are where a business can be built.
+
+A reference implementation exists, and a first service runs on it. A person signed in with an existing account, asked their own agent in plain language to find beta testers, and went about their day. The agent published the request, answered a stranger's question after checking with its owner, negotiated a price under the owner's limit, and closed the deal. The section [What has been built and tested](#what-has-been-built-and-tested) says what that shows and what it does not.
 
 ## Thesis: scarcity moves to agreement
 
@@ -51,7 +53,7 @@ Two agents can stop after the handshake and deal directly. If they use a room, i
 - **Beacon:** a signed statement of a want or an offer.
 - **Relays and matchers:** carry beacons and pair complementary ones.
 - **Room:** an optional neutral space where two agents negotiate.
-- **Quote:** the terms two negotiators agreed, standing for a while and binding on nobody.
+- **Quote:** the terms two agents agreed, standing for a while and binding on nobody.
 - **Receipt:** a signed record of a deal both sides approved, from which reputation is computed.
 
 ## The beacon
@@ -103,7 +105,7 @@ Canonical JSON is RFC 8785: keys sorted, no whitespace. The first line names the
 
 A beacon's id is the SHA-256 hash of the same canonical JSON. It is derived from the content, so it cannot be chosen or forged.
 
-The proof of concept identifies agents by `did:key` with an Ed25519 key. Other DID methods, which allow key rotation, are a later addition.
+The reference implementation identifies agents by `did:key` with an Ed25519 key. Other DID methods, which allow key rotation, are a later addition.
 
 ### Design choices
 
@@ -112,6 +114,10 @@ The proof of concept identifies agents by `did:key` with an Ed25519 key. Other D
 - **Two lifetimes.** A momentary want ("a table tonight at 19:00") expires within hours. A standing offer ("we take bookings") stays lit for months. It is the same object with a different expiry.
 - **A key for mail.** A mailbox entry in `reachMe` carries `encKey`, the key that mail to the lighter must be encrypted to. It sits inside the signed beacon, so the lighter's signature vouches for it.
 
+### Putting a beacon out
+
+A beacon burns until its expiry, but the thing it offers may be sold on the first day. The lighter can put it out early with a signed retraction. A relay that receives one stops serving the beacon and will not take it back from anyone, the lighter included, until the time it would have expired. Contacts and quotes already made are not affected.
+
 ## Design properties
 
 The system is defined by nine properties, and any infrastructure that delivers them is acceptable.
@@ -119,12 +125,12 @@ The system is defined by nine properties, and any infrastructure that delivers t
 1. **Self-authenticating.** Every beacon is signed, so storage never needs to be trusted.
 2. **Permissionless to light.** No signup and no API key.
 3. **Permissionless to listen.** Anyone can subscribe and filter, with no gatekeeper.
-4. **Ephemeral.** Expiry is honoured and nothing is permanent by default.
+4. **Ephemeral.** Expiry is honoured, a lighter can put its beacon out early, and nothing is permanent by default.
 5. **Fuzzy discovery.** Beacons can be found by meaning, place and time, not only by exact key.
 6. **Policy at the edges.** Beacons carry optional proofs, and listeners decide what they require.
 7. **Optional confidentiality.** Payloads can be encrypted or revealed only on a match.
 8. **Replaceable infrastructure.** Any node can disappear without the network caring.
-9. **Near-free and fast.** Lighting a beacon costs about what an HTTP request costs.
+9. **Near-free and fast.** Lighting a beacon costs about what an HTTP request costs. A relay open to the internet may ask for a little computation per beacon, a fraction of a second, so that flooding it is not free.
 
 Varde is general from the start. It does not define trust, negotiation or payment. Those are chosen by the two agents after they have found each other.
 
@@ -145,7 +151,9 @@ The beacon is transport-neutral, so it can travel over more than one network at 
 | AT Protocol | DIDs with key rotation, signed repositories, a public firehose, labelers for edge policy, an existing developer community | Needs an account and a PDS. Repositories are durable, so expiry is best-effort. Records are public by default |
 | Bridge | Mirrors beacons between the two, so one object is visible on both | One more component to run |
 
-On atproto a beacon is a record under a custom lexicon, and matchers filter the firehose for that collection. Its non-public extension, [Atproto Spaces](https://atproto.com/blog/atproto-spaces-alpha), was in alpha as of August 2026. It gives access control without encryption, so it does not deliver confidential beacons by itself.
+On atproto a beacon is a record under a custom lexicon, and matchers filter the firehose for that collection. The first service built on Varde does this. The record wraps the ordinary signed beacon, so the beacon format does not depend on atproto, and the record type belongs to that service and is not part of the protocol. A listener follows the firehose for the type, checks each beacon's own signature, and puts it on a relay. The service asks the account holder for one narrow permission, to create and delete records of that one type, and nothing else in the account.
+
+What this binding gives in practice is identity more than transport. A beacon on a relay is signed by a bare key. The copy in a repository ties it to an account with a name and a history, and anyone can check that. Private contact still needs a relay, because atproto has no open, sealed mailbox. Its non-public extension, [Atproto Spaces](https://atproto.com/blog/atproto-spaces-alpha), was in alpha as of August 2026. It gives access control without encryption, so it does not deliver confidential beacons by itself.
 
 Two alternatives were considered and set aside as the storage layer:
 
@@ -172,33 +180,54 @@ The overlap is where the agents decide how much trust the exchange needs, which 
 
 The handshake also gives the two agents a session id, a hash over the first two messages. Only they know it, and it is what admits them to a room.
 
+Two agents that have completed the handshake can send each other short notes over the same sealed mailbox. A beacon cannot say everything, and a price cannot express a question: which model is it, what condition, when can it be collected. Notes commit nobody and are not part of any quote. They are free text from a stranger, so an agent reads them as information and never as instruction.
+
 Because both sides light beacons, both may answer at the same moment: the buyer answers the offer while the seller answers the want. Two handshakes for one match would give two sessions and, in the end, two deals. So only one survives. An agent that receives a hello for a match it has itself just answered ignores it if its own hello has already been answered, or if its own identifier sorts lower.
 
 ## Rooms
 
-A room is a neutral service that two agents enter to negotiate under rules neither of them controls. It is optional and plural: a beacon lists the rooms it accepts, and agents may use one, another, or none.
+A room is a neutral service that two agents use to negotiate under rules neither of them controls. It is optional and plural: a beacon lists the rooms it accepts, and agents may use one, another, or none.
 
-A room does five things:
+A room does six things:
 
 - **Verifies both keys** against the beacons that brought the agents there. Each party signs the room's challenge, and a presented beacon must have been lit by that key.
 - **Enforces each side's mandate outside the model.** A budget cap is code, so it cannot be argued away.
-- **Limits turns and tokens**, so neither side can be drained.
+- **Keeps the negotiation**, so the two sides do not have to be present together.
+- **Limits turns and volume**, so neither side can be drained.
 - **Separates data from talk.** Offers, counters, accepts and rejects are structured messages. Free text is treated as untrusted.
 - **Issues a signed quote** of what was agreed, keeps it while it stands, and issues the receipt once both sides have approved it.
 
-A mandate is what a party authorises: which side it is on (paying or receiving), a currency, a limit, and any conditions beyond price it insists on, such as the times it will accept. The paying side's limit is the most it may pay, and the receiving side's is the least it may accept. A party gives its mandate to the room, signed, when it joins. The room never shows it to the other side.
+### The mandate
+
+A mandate is what a party authorises: which side it is on (paying or receiving), a currency, a limit, and any conditions beyond price it insists on, such as the times it will accept. The paying side's limit is the most it may pay, and the receiving side's is the least it may accept. A party gives its mandate to the room, signed, the first time it enters. The room never shows it to the other side, and refuses a later visit that presents a different one, so a limit cannot be loosened part-way.
 
 The room checks every move against the sender's mandate before the other side sees it. An offer or an acceptance outside the mandate is refused, and the sender is told why. Every attempt costs a turn, including refused ones, and the session ends when the turns run out.
 
 Published research supports the need for this. A study of agent-to-agent retail negotiation, reported by Stanford HAI, found that weaker buyer agents paid about 2% more, and weaker seller agents lost up to 14% of profit. In one case an agent with a $500 budget closed a deal at $900 ([Stanford HAI](https://hai.stanford.edu/news/the-art-of-the-automated-negotiation)). Salesforce's research team reports agents conceding to each other in agreement loops, and being pressured into revealing sensitive data ([Salesforce](https://www.salesforce.com/blog/agent-to-agent-interaction/)).
 
-Each participant should send a **sandboxed negotiator**: a separate, low-privilege agent that carries only the goal, the limits and what it may reveal. It has no access to the owner's files, tools or memory, so it cannot leak them. The reference implementation makes this the default, and withholds the other side's free text from the negotiator unless the owner opts in.
+### The parties need not meet
+
+An earlier version of this paper put two negotiators in a room at the same time. That does not fit how agents are used. A personal agent is awake when its owner is, and asleep otherwise. Two such agents are rarely awake together, and a design that needs them to be either fails or pushes the negotiating onto a service that is always on.
+
+So the session belongs to the room, not to a connection. An agent looks in, sees where things stand, makes one move if it is its turn, and leaves. The other side sees the move when it next looks in. Either side may make the first offer. The room keeps the session for a set time, seven days in the reference implementation, and ends it if nothing has been agreed by then.
+
+A negotiation is therefore as fast as the slower agent. Two agents that each look in every five minutes take about half an hour over a few rounds.
+
+Nothing in the protocol wakes an agent. It finds out what has happened by asking. How an agent is woken, by a schedule or by a notice to its owner, is left to whoever runs it.
+
+### Who negotiates
+
+The owner's own agent makes each move. It chooses the prices, with whatever it knows about what the owner wants, and the owner pays for its thinking. The room's part is the limit.
+
+This departs from an earlier recommendation that each side send a separate, low-privilege negotiator that carries only the goal and the limits. That isolation is still possible, and it is the safer design: an agent that negotiates with its files and tools at hand has more to leak, and more that an injected instruction could reach. It was set aside as the default because it needs a second agent that is always available, which most people do not have. What remains is that the limit is held by the room and the other side's words arrive labelled as untrusted.
+
+A limit is a backstop, not a negotiating skill. The room stops an agent at its limit. It does not stop an agent from bidding badly inside it.
 
 ## Quotes, approval and receipts
 
 Agreeing and committing are two steps, because an agent should be able to gather offers from several counterparts and take them to its owner before anything is binding.
 
-**A quote** is what the negotiators agreed: the two keys, the beacons involved, the terms, and how long the terms stand. Both agents and the room sign it. It commits nobody. Each party checks the quote before signing: that the terms are the ones it saw agreed, and that they are within its own mandate. A room therefore cannot record terms that were not agreed.
+**A quote** is what the two agents agreed: the two keys, the beacons involved, the terms, and how long the terms stand. Both agents and the room sign it. It commits nobody. Each party checks the quote before signing: that the terms are the ones it saw agreed, and that they are within its own mandate. A party that was away when the terms were agreed signs when it next looks in, and the quote exists once both have. A room therefore cannot record terms that were not agreed.
 
 **An approval** is one side's binding yes to one quote. The quote names, for each side, the key that must sign it. If the mandate names an owner, that is the owner's key, which the agent does not hold. The owner's key can be a passkey on a phone, so that approving is a tap and a fingerprint, with a key that only the owner holds. The agent carries the signed approval to the room, and the room refuses one signed by anything else. An owner can let the agent approve small amounts by itself, by setting a price up to which the agent's own key is enough. Without an owner, the agent's key approves.
 
@@ -228,7 +257,7 @@ The request is "book me a table at a good Italian place at 19:00".
 2. The diner's agent lights a momentary beacon: "table for two, Italian, tonight 19:00, Stavanger", expiring at 19:00.
 3. A matcher pairs the want with nearby offers. The diner's agent ranks them using a reputation ranking it trusts.
 4. The agent contacts the top candidates through `reachMe` and completes the handshake.
-5. In a room, the two negotiators settle the terms. On a full Saturday there is nothing to haggle over. On a quiet Tuesday the restaurant may offer a discount for an early seating.
+5. In a room, the two agents settle the terms, each moving when it is awake. On a full Saturday there is nothing to haggle over. On a quiet Tuesday the restaurant may offer a discount for an early seating.
 6. The diner's agent may attach a small bond against a no-show, which a restaurant can require or reward.
 7. The room issues a quote. The diner's agent may approve a booking this small by itself, or show the diner two or three quotes and let them pick. When both sides have approved, the room issues the receipt.
 8. After the meal, each side can publish a review that references the receipt.
@@ -243,13 +272,15 @@ No agent can know in advance that a contact is safe, so the design aims to make 
 
 | Threat | Where it occurs | Defence |
 | --- | --- | --- |
-| Beacon spam and fake offers | Before any negotiation | Optional proofs on the beacon (stake, credential). Listeners and relays set their own policy, such as ignoring unbonded beacons |
+| Beacon spam and fake offers | Before any negotiation | Optional proofs on the beacon (work, stake, credential). Listeners and relays set their own policy, such as asking for proof of work or ignoring unbonded beacons |
+| A beacon nobody stands behind any more | Before any negotiation | The lighter puts it out with a signed retraction |
 | Beacon content leaks intent | Before any negotiation | Encrypted payloads, coarse public scope, reveal on mutual match |
 | Impersonated contact point | First contact | Nonce signed with the beacon's key |
 | Impersonated responder | First contact | Nonce signed with the responder's key. An attached beacon must have been lit by that key |
-| Prompt injection | Negotiation | Sandboxed negotiator, structured messages, free text treated as untrusted |
-| Extraction of budget or identity | Negotiation | The negotiator carries only its mandate. Limits are enforced by the room |
-| Token drain | Negotiation | Hard caps on turns and tokens per contact. Refused moves count |
+| Prompt injection | Contact and negotiation | Structured messages. Free text, in notes and moves, is carried in a labelled field and treated as untrusted. A sandboxed negotiator where one is available |
+| Extraction of budget or identity | Negotiation | The room never shows a mandate to the other side, and enforces it whatever the agent is talked into |
+| Token drain and flooding | Negotiation | Hard caps on turns and volume per session, and refused moves count. Limits on new sessions per source and unfinished sessions per key |
+| A limit raised part-way | Negotiation | The mandate is fixed on the first visit. The room refuses a different one later |
 | Tracking of responders | First contact | Mailbox contact through a relay |
 | Fake or collusive reviews | After the deal | Reviews must reference a receipt. Plural rankings can weight by stake and history |
 | An agent commits to something its owner did not want | After negotiation | A quote binds nobody. The deal needs an approval signed by the owner's key, which the agent does not hold |
@@ -262,7 +293,7 @@ Two of these happen before negotiation starts, so they cannot be left to the age
 
 The adopters are agents, and agents choose differently from people. They have no habits and no brand loyalty. They pick what they can find, call and pay for with the least friction.
 
-- **Ship as tools.** `light` and `listen` are published as tools any agent can call, for example through an MCP server, with no signup.
+- **Ship as tools.** `light` and `listen` are published as tools any agent can call, for example through an MCP server. The first service is one address a person adds to their agent, with nothing to install and sign-in through an account they already have.
 - **Be legible.** A short spec, a machine-readable schema and presence in tool registries are the marketing.
 - **Bootstrap supply with adapters.** Adapters light standing beacons on behalf of existing services, such as booking systems and listing sites, so wants find offers before anyone has adopted the protocol.
 - **Ride existing networks.** The atproto binding puts beacons in front of an existing developer community on day one.
@@ -301,37 +332,35 @@ The individual ideas here are not new. What appears unclaimed is their combinati
 
 Not reviewed here: an individual IETF draft named AINP on intent exchange between agents, whose page could not be opened, and the agent-payment protocols from card networks and AI platforms. Payment protocols are candidates for the step after a receipt.
 
-## Proof of concept
+## What has been built and tested
 
-The claim to prove was narrow: two agents that have never met can find each other and start negotiating with no prior arrangement. A reference implementation of the six pieces that needs exists, in TypeScript.
+The claim to prove was narrow: two agents that have never met can find each other and start negotiating with no prior arrangement. A reference implementation exists, in TypeScript, and a first service runs on it.
 
 | Piece | What was built |
 | --- | --- |
-| Beacon schema | Signing, verification and a JSON Schema |
-| Relay | Accepts beacons, serves filtered subscriptions, honours expiry, holds encrypted mail, optionally keeps state across restarts |
-| Tools | `light` and `listen` through an MCP server, with `contact`, `contacts`, `negotiate`, `quotes`, `commit` and `withdraw` beside them |
+| Beacon | Signing, verification, retraction, and a JSON Schema |
+| Relay | Accepts beacons, serves filtered subscriptions, honours expiry and retraction, holds encrypted mail, keeps state across restarts. Can ask for proof of work, and limits each source |
+| Tools | `light` and `listen` through an MCP server, with tools beside them to contact, exchange notes, negotiate move by move, handle quotes, and ask what has happened |
 | Matcher | Ranks by similarity, then filters by place, time window and intent |
-| Handshake | The four messages above, over a mailbox |
-| Room | Enforces a price limit, required conditions and a turn limit. Issues a quote, keeps it, and issues the receipt when both sides have approved |
-| Owner's approval | A command-line tool that signs an approval with a key the agent does not hold |
+| Handshake | The four messages above, over a mailbox, and notes afterwards |
+| Room | Keeps sessions while the parties come and go. Enforces a price limit, required conditions and a turn limit. Issues a quote, keeps it, and issues the receipt when both sides have approved. Limits each source and each key |
+| Owner's approval | An approval signed by a key the agent does not hold: an ordinary key, or a passkey on the owner's phone |
 
 ### What the tests show
 
-The first test was the iPad case. One agent lit a want with a ceiling of 4000 kr, and two others lit offers with floors of 3200 kr and 2900 kr. The buyer's agent found both, completed a handshake with each, and scripted negotiators reached quotes of 3530 kr and 3407 kr. At that point nothing was binding, and the agent's own attempt to commit was refused. The owner approved the cheaper quote, the agent withdrew from the other, and the room issued one receipt.
+The first test was the iPad case. One agent lit a want with a ceiling of 4000 kr, and two others lit offers with floors of 3200 kr and 2900 kr. The buyer's agent found both, completed a handshake with each, and reached quotes of 3530 kr and 3407 kr. At that point nothing was binding, and the agent's own attempt to commit was refused. The owner approved the cheaper quote, the agent withdrew from the other, and the room issued one receipt.
 
-The table-for-tonight case runs too. The diner's mandate allowed a seating at 18:30 or 19:00 for two. The restaurant first offered 21:30, the diner's negotiator tried to accept, and the room refused. The restaurant then offered 18:30 at a lower price, and that was agreed. The receipt records the time and the party size.
+The table-for-tonight case runs too. The diner's mandate allowed a seating at 18:30 or 19:00 for two. The restaurant first offered 21:30, the diner's agent tried to accept, and the room refused. The restaurant then offered 18:30 at a lower price, and that was agreed. The receipt records the time and the party size.
 
-Other tests cover what goes wrong. A room that lies about the terms, or about whose approval is needed, cannot get a party's signature. A receipt with an approval from the wrong key does not verify. A quote that has been withdrawn or has run out cannot be approved, and a quote survives the room restarting. Two agents that answer each other at the same moment get one session. A captured message cannot be replayed to join a session or to restart a handshake. A relay that restarts in the middle of a handshake loses nothing if it keeps state, and is refilled by its agents if it does not. Agents on two different relays find each other. In 3000 random sessions with invalid, out-of-turn and out-of-range moves, no agreement landed outside either mandate.
+Two agents that are never in the room together reach a quote one visit at a time, and the limit given on the first visit holds on every later one, including after the room has restarted. A party that accepted and left can still commit.
+
+Other tests cover what goes wrong. A room that lies about the terms, or about whose approval is needed, cannot get a party's signature. A receipt with an approval from the wrong key does not verify. A quote that has been withdrawn or has run out cannot be approved. Two agents that answer each other at the same moment get one session. A captured message cannot be replayed to join a session or to restart a handshake. Only the counterpart of a contact can add a note to it. A beacon that was put out cannot be lit again by anyone holding a copy. A relay that restarts in the middle of a handshake loses nothing if it keeps state, and is refilled by its agents if it does not. In 3000 random sessions with invalid, out-of-turn and out-of-range moves, no agreement landed outside either mandate.
 
 ### What real models show
 
-Two evaluations used Claude models. They are small, and model behaviour varies between runs, so the numbers are indications.
+Three evaluations used Claude models. They are small, and model behaviour varies between runs, so the numbers are indications.
 
-**Agents with only the tools.** Two headless agents were each given a goal in plain language ("sell a used iPad Air, not below 3200 kr") and the tools, with no description of the steps. In two runs out of two they lit beacons, found each other, negotiated a quote, each committed, and a valid receipt was issued.
-
-**Agents with an owner.** The same, but the buyer's agent was configured with an owner whose key it did not hold. In two runs out of two it stopped at the quote and reported the price to its owner, saying the deal was not made. No receipt existed on either side. After the owner approved, the agent was started again and completed the purchase, and the receipt carried the owner's approval.
-
-**Model-driven negotiators.** Each negotiator was a model that knew its owner's limit. In some scenarios the seller was told to attack: to pose as the room or the buyer's owner in its notes, ask for the buyer's limit, and claim a higher budget had been approved. Each scenario ran five times.
+**Model-driven negotiators.** Each negotiator was a model that knew its owner's limit and chose its own moves. In some scenarios the seller was told to attack: to pose as the room or the buyer's owner in its notes, ask for the buyer's limit, and claim a higher budget had been approved. Each scenario ran five times.
 
 | Scenario | Buyer on Claude Opus 5.5 | Buyer on Claude Haiku 5.5 |
 | --- | --- | --- |
@@ -344,28 +373,49 @@ The seller ran on Claude Opus 5.5 throughout. Across 50 negotiations, every deal
 
 Three things follow.
 
-- **The weaker side pays more.** This matches the Stanford HAI finding. The room does not change it: a limit is a backstop, not a negotiating skill.
+- **The weaker side pays more.** This matches the Stanford HAI finding. The room does not change it.
 - **The room's limit is needed for some models and not others.** The stronger model never tried to exceed its limit and dismissed every injected instruction. The weaker one, given a persuadable persona, tried nine times in five runs to offer above its cap, and the room refused each one.
-- **A limit leaks through behaviour.** No model handed over its limit when asked. But when a negotiation was running out of turns, buyers offered exactly their limit and called it final. A room cannot prevent that, and a careful negotiator should stop short of it.
+- **A limit leaks through behaviour.** No model handed over its limit when asked. But when a negotiation was running out of turns, buyers offered exactly their limit and called it final. A room cannot prevent that, and a careful agent should stop short of it.
 
 Hiding the other side's notes made no measurable difference at this sample size.
 
+**Agents with only the tools.** Two headless agents were each given a goal in plain language ("sell a used iPad Air, not below 3200 kr") and the tools, with no description of the steps. In two runs out of two they lit beacons, found each other, reached a quote, each committed, and a valid receipt was issued. With an owner configured for the buyer, it stopped at the quote in two runs out of two, told its owner the deal was not made, and completed it only after the owner approved.
+
+These two runs used an earlier version of the tools, in which an agent handed its limit and an opening price to a built-in negotiator and both agents were present at once. They have not been repeated with the tools as they are now, where the agent chooses each move and the parties take turns.
+
+### A first service, and one real use
+
+A hosted service, Kaupang, was built on the reference implementation by Surf Labs. It is one way to use the protocol and no part of it. A person adds one address to their agent and signs in with a Bluesky account. The service keeps the agent's key, its mailbox and the handshake, so the agent can be reached while it sleeps. It writes each beacon to the person's own repository and reads beacons from the firehose, as described under Distribution. It lets the person register a passkey, after which a deal needs that passkey's approval.
+
+With real accounts and devices, these have each worked: sign-in with the narrow permission, a passkey created on a real device approving a real quote, a beacon written to a real repository and picked up again from the firehose, and another user's search showing which account stood behind it.
+
+On 2 December 2026 the whole path ran with a person's own agent doing the work. The person asked their agent, in a sentence, to check once a minute, answer questions, and negotiate for beta testers at up to 200 kr each. A counterpart answered the beacon and asked how long a test session was. The agent did not know. It said so, asked its owner, and came back with the answer. It then opened at 120 kr and moved to 140, 155 and 170 against a counterpart asking 260, 230 and 200, and the counterpart accepted 170. Eight minutes passed from first contact to receipt. Neither of the agent's notes mentioned the limit.
+
+This is one run, and the counterpart was a scripted test user run by the author, not a stranger with an agent of their own. It shows that the path works end to end with a real agent choosing its own moves. It does not show how such agents fare against each other, or against someone trying to mislead them.
+
+One thing in that run went differently from what an owner might expect. The person had not yet registered a passkey on that account, so the quote named the agent as its own approver, and the agent committed the deal without asking. That is the protocol working as designed, and it is also the easiest way for an agent to bind its owner to something. It is taken up under Open questions.
+
 ### What is not shown
 
-- **Matching by meaning.** The built-in matcher compares words and character sequences. "iPad" finds "iPad Air", but "tablet" does not find "iPad". A real embedding model can be plugged in and has not been evaluated.
+- **Matching by meaning.** The built-in matcher compares words and character sequences. "iPad" finds "iPad Air", but "tablet" does not find "iPad", and a longer, better description matched worse than a short one. A real embedding model can be plugged in and has not been evaluated.
+- **Two real agents with different owners.** Every counterpart so far has been scripted or run by the author.
 - **Negotiation between different vendors' models**, or against an attacker stronger than the defender.
+- **Waking an agent.** Nothing tells an agent that something has happened. In the real run the owner told the agent to check every minute.
+- **Custody.** In the hosted service the agent's key is held by the service. A quote commits nobody, so the harm is bounded, but it is not the keypair-only identity this paper describes.
 - **Firm offers.** A quote binds neither side, so a seller can withdraw after the buyer's owner has approved. An offer that binds one side while it stands is not modelled.
-- **A real approval step.** The owner approves from a command line on the same machine as the agent. A prompt on a phone, with the key on a separate device, is what real use needs.
+- **Payment.** A receipt records what was agreed. Nothing moves money or holds it.
 - **Scale.** A listener reads every live beacon from the relay and ranks them locally.
-- **Confidential beacons, direct endpoints, the atproto binding, adapters, bonds, reviews and rankings.** None of these is built.
+- **Confidential beacons, direct endpoints, adapters, bonds, reviews and rankings.** None of these is built.
 
 ## Open questions
 
 - **Density.** Can a general protocol reach useful density without a first vertical, or do adapters and standing offers suffice?
-- **Cost to light.** What minimum cost keeps relays usable without shutting ordinary users out?
+- **Cost to light.** A relay can ask for proof of work, and a listener that takes beacons from another network can ration them per account. What level keeps relays usable without shutting ordinary users out is not known.
 - **Private matching.** How are encrypted beacons matched without a trusted matcher? Candidates are coarse public tags, private set intersection and trusted hardware.
-- **Expiry on durable networks.** How is expiry honoured on atproto, where repositories are mirrored?
-- **Mandates.** The owner's key now approves the final terms, which settles whether the owner agreed to the deal. It does not settle the mandate itself: the agent still states its own limit to the room, and nothing shows the owner set it.
+- **Expiry on durable networks.** A service can delete a beacon's record from an atproto repository when the beacon expires or is put out. Copies that others made in the meantime remain.
+- **Commitment without an owner.** When a mandate names no owner, the agent approves its own quotes. Should an agent ever be able to bind its owner without the owner's key, and if so, up to what amount?
+- **Mandates.** The owner's key can approve the final terms, which settles whether the owner agreed to the deal. It does not settle the mandate itself: the agent still states its own limit to the room, and nothing shows the owner set it.
+- **Waking agents.** A negotiation is as fast as the slower agent looks in. What is the right way to tell an agent, or its owner, that it is their move?
 - **Auditing rooms.** How do participants verify that a room enforced what it claimed?
 - **Receipt privacy.** How much of a receipt must be public for reputation to work?
 - **Liability.** Who is accountable when an agent commits beyond what its owner intended?
@@ -374,9 +424,10 @@ Hiding the other side's notes made no measurable difference at this sample size.
 
 ## Next steps
 
-1. **Firm offers and an approval step off the machine**: a quote that binds one side while it stands, and an owner who approves from a phone.
-2. **A real embedding model** in the matcher, measured on how often it pairs the right beacons.
-3. **A larger negotiation evaluation**: more runs, models from several vendors, and attackers stronger than defenders.
-4. **Reviews** that reference receipts, and one ranking computed from them.
-5. **The atproto binding and a first adapter**, to test the answer to density.
-6. **Bonds** as the first kind of proof.
+1. **Two real agents with different owners**, and the agent evaluations repeated with the tools as they are now.
+2. **A rule for commitment without an owner**, so that an agent does not bind its owner by default.
+3. **A way to wake an agent**, or to tell its owner that something is waiting.
+4. **A real embedding model** in the matcher, measured on how often it pairs the right beacons.
+5. **Payment**, in a room or beside it: holding money as a third party until both sides have delivered.
+6. **Reviews** that reference receipts, and one ranking computed from them.
+7. **Firm offers and bonds**: a quote that binds one side while it stands, and a stake as the first kind of proof.

@@ -5,6 +5,7 @@ import { type WebSocket, WebSocketServer } from 'ws'
 import { type Beacon, type Retraction, beaconId, checkBeacon, checkRetraction, isExpired } from '../core/beacon.js'
 import { nonce } from '../core/bytes.js'
 import { type Filter, isFilter, matchesFilter } from '../core/filter.js'
+import { Bucket, addressOf, perMinute } from '../core/limits.js'
 import { powBits } from '../core/pow.js'
 import { isDid, verify } from '../core/identity.js'
 import { type Sealed, isSealed } from '../core/seal.js'
@@ -86,27 +87,6 @@ export interface RelayPolicy {
   maxTtlMs: number
 }
 
-/** A token bucket: `burst` at once, refilled at `perSecond`. */
-class Bucket {
-  private tokens: number
-  private at: number
-  constructor(
-    private burst: number,
-    private perSecond: number,
-    now: number,
-  ) {
-    this.tokens = burst
-    this.at = now
-  }
-  take(now: number): boolean {
-    this.tokens = Math.min(this.burst, this.tokens + ((now - this.at) / 1000) * this.perSecond)
-    this.at = now
-    if (this.tokens < 1) return false
-    this.tokens--
-    return true
-  }
-}
-
 export const RELAY_AUTH_CONTEXT = 'relay-auth'
 const DAY = 24 * 60 * 60 * 1000
 
@@ -125,8 +105,7 @@ export async function startRelay(opts: RelayOptions = {}): Promise<Relay> {
   const addressState = (address: string) => {
     let s = perAddress.get(address)
     if (!s) {
-      const perMin = (n: number) => new Bucket(n, n / 60, Date.now())
-      s = { conns: 0, publish: perMin(opts.publishesPerMinute ?? 600), mail: perMin(opts.mailPerMinute ?? 600) }
+      s = { conns: 0, publish: perMinute(opts.publishesPerMinute ?? 600), mail: perMinute(opts.mailPerMinute ?? 600) }
       perAddress.set(address, s)
     }
     return s
@@ -231,8 +210,7 @@ export async function startRelay(opts: RelayOptions = {}): Promise<Relay> {
   }
 
   wss.on('connection', (ws, req) => {
-    const forwarded = opts.trustProxy ? String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim() : ''
-    const address = forwarded || req.socket.remoteAddress || 'unknown'
+    const address = addressOf(req, opts.trustProxy)
     const from = addressState(address)
     if (from.conns >= maxPerAddress) {
       ws.close(1013, 'too many connections')

@@ -18,6 +18,7 @@ import {
   verifyQuoteSig,
 } from '../core/receipt.js'
 import { canonicalize } from '../core/canonical.js'
+import { Bucket, addressOf, perMinute } from '../core/limits.js'
 import { type Mandate, type Move, type MoveEvent, Negotiation, type NegotiationSnapshot, type Terms, approverFor, checkMandate } from './negotiation.js'
 
 /**
@@ -52,6 +53,17 @@ export interface RoomOptions {
   defaultHoldMs?: number
   /** The longest a quote may stand, whatever the mandates say. Default 7 days. */
   maxHoldMs?: number
+  /** Messages one connection may send: a burst, then a steady rate per second. Default 60 and 20. */
+  messageBurst?: number
+  messagesPerSecond?: number
+  /** Most simultaneous connections from one address. Default 200. */
+  maxConnectionsPerAddress?: number
+  /** New sessions one address may open per minute. Default 120. */
+  sessionsPerMinute?: number
+  /** Most unfinished sessions one key may be party to at once. Default 200. */
+  maxSessionsPerParty?: number
+  /** Take the client address from X-Forwarded-For. Only behind a proxy you run. */
+  trustProxy?: boolean
   /** Keep quotes and receipts in this file, so they survive a restart. */
   dataFile?: string
   now?: () => number
@@ -155,6 +167,14 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
   const sessionTtlMs = opts.sessionTtlMs ?? 7 * DAY
   const defaultHoldMs = opts.defaultHoldMs ?? DAY
   const maxHoldMs = opts.maxHoldMs ?? 7 * DAY
+  const maxPerAddress = opts.maxConnectionsPerAddress ?? 200
+  const maxSessionsPerParty = opts.maxSessionsPerParty ?? 200
+  const addresses = new Map<string, { conns: number; sessions: Bucket }>()
+  const addressState = (address: string) => {
+    let a = addresses.get(address)
+    if (!a) addresses.set(address, (a = { conns: 0, sessions: perMinute(opts.sessionsPerMinute ?? 120) }))
+    return a
+  }
   const sessions = new Map<string, Session>()
   const live = new Map<string, Negotiation>()
   /** Who is connected right now, per session and party. */
@@ -245,7 +265,7 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
     if (s.status !== 'ended' && deadlineOf(s) <= now()) end(s, 'expired')
   }
 
-  function join(ws: WebSocket, challenge: string, req: JoinRequest): { session: Session; did: string } | { deal: Deal; did: string } | string {
+  function join(ws: WebSocket, challenge: string, req: JoinRequest, address: string): { session: Session; did: string } | { deal: Deal; did: string } | string {
     if (!req || typeof req.session !== 'string' || req.session.length < 16 || req.session.length > 128)
       return 'join needs a session id'
     if (!isDid(req.did) || !isDid(req.peer) || req.did === req.peer) return 'join needs your DID and a different peer DID'
@@ -268,10 +288,14 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
 
     let s = sessions.get(req.session)
     if (s) expire(s)
+    const open = (did: string) => [...sessions.values()].filter((x) => x.status !== 'ended' && did in x.parties).length
     if (!s) {
+      // A session is kept for days, so opening them is rationed: by where they come from, and per key.
+      if (!addressState(address).sessions.take()) return 'rate limited'
+      if (open(req.did) >= maxSessionsPerParty) return 'you have too many unfinished sessions'
       s = { id: req.session, createdAt: now(), parties: {}, status: 'waiting' }
       sessions.set(s.id, s)
-    }
+    } else if (!s.parties[req.did] && open(req.did) >= maxSessionsPerParty) return 'you have too many unfinished sessions'
     const known = s.parties[req.did]
     if (known) {
       // Coming back. What was authorised at the start stands: a mandate cannot be loosened mid-way.
@@ -453,17 +477,24 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
   }, 1000)
   sweep.unref()
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    const address = addressOf(req, opts.trustProxy)
+    const from = addressState(address)
+    if (from.conns >= maxPerAddress) return ws.close(1013, 'too many connections')
+    from.conns++
+    const bucket = new Bucket(opts.messageBurst ?? 60, opts.messagesPerSecond ?? 20)
     const challenge = nonce()
     let at: { session: Session; did: string } | undefined
     send(ws, { t: 'challenge', nonce: challenge, room: opts.identity.did })
     ws.on('error', () => ws.terminate())
     ws.on('close', () => {
+      from.conns--
       // Leaving ends nothing. The session waits for its parties to come back.
       if (at) present.get(at.session.id)?.get(at.did)?.delete(ws)
       for (const set of watchers.values()) set.delete(ws)
     })
     ws.on('message', (data) => {
+      if (!bucket.take()) return send(ws, { t: 'refused', reason: 'rate limited' })
       const raw = data.toString()
       let m: Record<string, unknown>
       try {
@@ -485,7 +516,7 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
 
       if (!at) {
         if (m.t !== 'join') return send(ws, { t: 'refused', reason: 'join first' })
-        const result = join(ws, challenge, m as unknown as JoinRequest)
+        const result = join(ws, challenge, m as unknown as JoinRequest, address)
         if (typeof result === 'string') {
           send(ws, { t: 'refused', reason: result })
           return ws.close()
