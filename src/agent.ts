@@ -6,13 +6,13 @@ import { b64u, nonce, sha256 } from './core/bytes.js'
 import { canonicalize } from './core/canonical.js'
 import type { Identity } from './core/identity.js'
 import { type Mail, mailHash, openMail, sealMail } from './core/mail.js'
-import { type Approval, type Quote, type Receipt, approveQuote, checkApproval, withdrawQuote } from './core/receipt.js'
+import { type Approval, type Quote, type Receipt, type StandingOffer, approveQuote, checkApproval, signStanding, withdrawQuote } from './core/receipt.js'
 import type { Sealed } from './core/seal.js'
 import type { Embedder } from './matcher/embed.js'
 import { type Match, Matcher } from './matcher/matcher.js'
 import { type ConcedeOptions, type Negotiator, concede } from './negotiator.js'
 import { RelayClient } from './relay/client.js'
-import { type RoomOutcome, type RoomView, commitQuote, enterRoom, quoteStatus, visitRoom, withdrawFromQuote } from './room/client.js'
+import { type RoomOutcome, type RoomView, commitQuote, depositStanding, enterRoom, firmStatus, quoteStatus, takeFirm, visitRoom, withdrawFromQuote } from './room/client.js'
 import type { DealState } from './room/server.js'
 import { type Mandate, type Move, checkMandate } from './room/negotiation.js'
 
@@ -90,6 +90,8 @@ export interface AgentState {
   negotiations?: Record<string, Mandate>
   /** What the owner's agent has already been told about, for `news`. */
   seen?: Seen
+  /** Firm offers this agent has left with a room, by beacon id. */
+  firm?: Record<string, { room: string; offer: StandingOffer }>
 }
 
 export interface AgentStore {
@@ -126,6 +128,12 @@ export interface AgentOptions {
   owner?: string
   /** A price at which the agent may approve alone: at or below it when paying, at or above when receiving. */
   autoCommit?: number
+  /**
+   * Who must approve a deal with this contact, decided per negotiation rather
+   * than once for the agent: an owner may want to approve the sale of a car
+   * but not a table booking. Overrides `owner` and `autoCommit` when given.
+   */
+  approval?: (contact: Contact, side: Mandate['side']) => { owner?: string; autoCommit?: number }
   /** Decide whether to answer a hello. Default: answer every valid one. */
   acceptHello?: (hello: { from: string; answering: Beacon; beacon?: Beacon }) => boolean
 }
@@ -140,6 +148,22 @@ export interface LightInput {
   expires?: string
   rooms?: string[]
   proofs?: unknown[]
+  /**
+   * Make this a firm offer: anyone who accepts exactly these terms gets a
+   * deal, up to `count` times, with nobody on this side present. The agent
+   * signs the offer itself; whether it may is for its host to decide.
+   */
+  firm?: FirmInput
+}
+
+export interface FirmInput {
+  /** What the lighter does on these terms: pays, or receives. */
+  side: Mandate['side']
+  currency: string
+  price: number
+  conditions?: Record<string, string | number>
+  /** How many deals may be made on it. */
+  count: number
 }
 
 export interface ListenQuery {
@@ -243,6 +267,8 @@ export class Agent extends EventEmitter {
   readonly quotes = new Map<string, HeldQuote>()
   /** The mandate given for each negotiation this agent has entered, so every visit presents the same one. */
   readonly negotiations = new Map<string, Mandate>()
+  /** Firm offers left with a room, by the id of the beacon each belongs to. */
+  readonly firm = new Map<string, { room: string; offer: StandingOffer }>()
   private seen: Seen = { contacts: [], messages: 0, turns: {}, quotes: {} }
   readonly messages: Message[] = []
   private relays = new Map<string, RelayClient>()
@@ -267,6 +293,7 @@ export class Agent extends EventEmitter {
     this.messages.push(...(saved?.messages ?? []))
     for (const [id, m] of Object.entries(saved?.negotiations ?? {})) this.negotiations.set(id, m)
     if (saved?.seen) this.seen = saved.seen
+    for (const [id, f] of Object.entries(saved?.firm ?? {})) if (this.beacons.has(id)) this.firm.set(id, f)
   }
 
   static async start(opts: AgentOptions): Promise<Agent> {
@@ -280,7 +307,7 @@ export class Agent extends EventEmitter {
   }
 
   private save() {
-    this.opts.store?.save({ beacons: [...this.beacons.values()], contacts: [...this.contacts.values()], receipts: this.receipts, quotes: [...this.quotes.values()], messages: this.messages, negotiations: Object.fromEntries(this.negotiations), seen: this.seen })
+    this.opts.store?.save({ beacons: [...this.beacons.values()], contacts: [...this.contacts.values()], receipts: this.receipts, quotes: [...this.quotes.values()], messages: this.messages, negotiations: Object.fromEntries(this.negotiations), seen: this.seen, firm: Object.fromEntries(this.firm) })
   }
 
   /** The logged-in connection to this agent's own relay, reconnecting if it dropped. */
@@ -355,7 +382,11 @@ export class Agent extends EventEmitter {
     // Do whatever work the relay asks for, up to a point: a relay cannot make us mine without end.
     const home = await this.home()
     if (home.policy.powBits > MAX_POW_BITS) throw new Error(`the relay asks for ${home.policy.powBits} bits of proof of work, which is more than this agent will do`)
+    const firmRoom = input.firm ? (input.rooms ?? this.rooms)[0] : undefined
+    if (input.firm && !firmRoom) throw new Error('a firm offer needs a room to hold it, and this agent accepts none')
+    if (input.firm && !(Number.isInteger(input.firm.count) && input.firm.count >= 1)) throw new Error('a firm offer needs a whole number of places')
     const beacon = lightBeacon(this.identity, {
+      firm: input.firm && { room: firmRoom!, side: input.firm.side, price: input.firm.price, currency: input.firm.currency, conditions: input.firm.conditions },
       pow: home.policy.powBits || undefined,
       what: structured ? { text: input.what, tags: input.tags?.length ? input.tags : undefined, intent: input.intent } : input.what,
       scope: input.scope && Object.keys(input.scope).length ? input.scope : undefined,
@@ -366,6 +397,20 @@ export class Agent extends EventEmitter {
     })
     const id = await home.publish(beacon)
     this.beacons.set(id, beacon)
+    if (input.firm) {
+      // The beacon says it can be taken; the signed offer left with the room is what makes that true.
+      const f = input.firm
+      const offer = signStanding(this.identity, {
+        beacon: id,
+        party: this.did,
+        side: f.side,
+        terms: { price: f.price, currency: f.currency.toUpperCase(), ...(f.conditions ? { conditions: f.conditions } : {}) },
+        count: f.count,
+        validUntil: beacon.expires,
+      })
+      await depositStanding(firmRoom!, offer)
+      this.firm.set(id, { room: firmRoom!, offer })
+    }
     this.emit('lit', { id, beacon })
     this.save()
     return { id, beacon }
@@ -661,10 +706,13 @@ export class Agent extends EventEmitter {
       session,
       peer: contact.peer,
       beacon: contact.myBeacon ? this.beacons.get(contact.myBeacon) : undefined,
-      mandate: {
-        side: input.side, currency: input.currency, limit: input.limit, maxTurns: input.maxTurns, terms: input.require,
-        owner: this.opts.owner, autoCommit: this.opts.owner ? this.opts.autoCommit : undefined, holdSeconds: input.holdSeconds,
-      },
+      mandate: (() => {
+        const who = this.opts.approval?.(contact, input.side) ?? { owner: this.opts.owner, autoCommit: this.opts.autoCommit }
+        return {
+          side: input.side, currency: input.currency, limit: input.limit, maxTurns: input.maxTurns, terms: input.require,
+          owner: who.owner, autoCommit: who.owner ? who.autoCommit : undefined, holdSeconds: input.holdSeconds,
+        }
+      })(),
       commit: input.commit,
       negotiator: input.negotiator ?? concede({ target: input.target, step: input.step, unit: input.unit, terms: input.terms }),
       showNotes: input.showNotes,
@@ -690,7 +738,8 @@ export class Agent extends EventEmitter {
     let mandate = this.negotiations.get(session)
     if (!mandate) {
       if (!o.mandate) throw new Error('say which side you are on, the currency and your limit the first time you enter a negotiation')
-      mandate = { ...o.mandate, owner: this.opts.owner, autoCommit: this.opts.owner ? this.opts.autoCommit : undefined }
+      const who = this.opts.approval?.(contact, o.mandate.side) ?? { owner: this.opts.owner, autoCommit: this.opts.autoCommit }
+      mandate = { ...o.mandate, owner: who.owner, autoCommit: who.owner ? who.autoCommit : undefined }
       const problem = checkMandate(mandate)
       if (problem) throw new Error(problem)
       // Drop undefined fields so the mandate is byte-for-byte the same on every visit.
@@ -715,6 +764,48 @@ export class Agent extends EventEmitter {
   }
 
   /**
+   * Takes a firm offer advertised in a beacon: a deal on exactly the terms
+   * its owner signed, with nobody on that side present. Returns a quote that
+   * holds a place for a short while. It becomes a deal when this side's own
+   * approver approves it, by `commit`.
+   */
+  async take(beacon: Beacon, o: { limit?: number; as?: string } = {}): Promise<HeldQuote> {
+    const problem = checkBeacon(beacon)
+    if (problem) throw new Error(`cannot take that beacon: ${problem}`)
+    const advert = beacon.firm
+    if (!advert) throw new Error('that beacon is not a firm offer; contact its owner and negotiate instead')
+    if (beacon.who === this.did) throw new Error('that is your own beacon')
+    const own = o.as ? this.beacons.get(o.as) : undefined
+    const side = advert.side === 'pay' ? ('receive' as const) : ('pay' as const)
+    const session = nonce(24)
+    // Kept as a contact, so everything that follows a deal (quotes, approval, who it was with) works the same.
+    const contact: Contact = { session, role: 'responder', peer: beacon.who, myBeacon: o.as, peerBeacon: beacon, room: advert.room, protocol: null, at: new Date().toISOString() }
+    const who = this.opts.approval?.(contact, side) ?? { owner: this.opts.owner, autoCommit: this.opts.autoCommit }
+    const mandate = JSON.parse(JSON.stringify({ side, currency: advert.currency, limit: o.limit ?? advert.price, owner: who.owner, autoCommit: who.owner ? who.autoCommit : undefined })) as Mandate
+    const quote = await takeFirm({ roomUrl: advert.room, identity: this.identity, session, beacon, own, mandate })
+    this.contacts.set(session, contact)
+    this.seen.contacts.push(session)
+    return this.hold({ quote, room: advert.room, state: 'quoted', approved: [] })
+  }
+
+  /** Brings in the deals made on this agent's firm offers while it was away. */
+  private async collectFirm(): Promise<void> {
+    for (const [id, f] of this.firm) {
+      const status = await firmStatus(f.room, this.identity, id).catch(() => undefined)
+      for (const d of status?.deals ?? []) {
+        const held = this.quotes.get(d.quote.session)
+        if (held && held.state === d.state) continue
+        if (!this.contacts.has(d.quote.session)) {
+          const peer = d.quote.parties.find((p) => p.did !== this.did)!.did
+          this.contacts.set(d.quote.session, { session: d.quote.session, role: 'lighter', peer, myBeacon: id, room: f.room, protocol: null, at: d.quote.at })
+          this.seen.contacts.push(d.quote.session)
+        }
+        this.hold({ quote: d.quote, room: f.room, state: d.state, approved: d.receipt ? d.receipt.approvals.map((a) => a.party) : [], receipt: d.receipt })
+      }
+    }
+  }
+
+  /**
    * What has happened since this was last asked: new contacts, new notes,
    * negotiations where it is now this side's turn, and quotes that changed.
    * Made for an agent that is only awake now and then and asks on waking.
@@ -732,6 +823,7 @@ export class Agent extends EventEmitter {
       if (this.seen.turns[session] !== mark) negotiations.push({ session, ...view })
       this.seen.turns[session] = mark
     }
+    await this.collectFirm()
     const quotes: HeldQuote[] = []
     for (const q of [...this.quotes.values()]) {
       const now = q.state === 'quoted' ? await this.refresh(q.quote.session).catch(() => q) : q
@@ -753,6 +845,12 @@ export class Agent extends EventEmitter {
     const beacon = this.beacons.get(id)
     if (!beacon) throw new Error(`no live beacon of yours with id ${id}`)
     await (await this.home()).retract(retractBeacon(this.identity, beacon))
+    // A firm offer goes out with its beacon: replaced by one with no places left. Quotes already made on it stand.
+    const f = this.firm.get(id)
+    if (f && f.offer.by === this.did) {
+      await depositStanding(f.room, signStanding(this.identity, { beacon: id, party: this.did, side: f.offer.side, terms: f.offer.terms, count: 0, validUntil: f.offer.validUntil })).catch((e) => this.emit('warning', e))
+      this.firm.delete(id)
+    }
     this.beacons.delete(id)
     this.save()
     this.emit('doused', { id, beacon })

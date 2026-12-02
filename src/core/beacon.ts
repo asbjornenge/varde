@@ -31,6 +31,16 @@ export interface Accepts {
   trust?: string[]
 }
 
+export interface FirmAdvert {
+  /** The room that holds the standing offer. */
+  room: string
+  /** What the lighter does on these terms: pays, or receives. */
+  side: 'pay' | 'receive'
+  price: number
+  currency: string
+  conditions?: Record<string, string | number>
+}
+
 export interface Beacon {
   v: 1
   /** DID of the agent that lit the beacon. The DID only: the signature lives in `sig`. */
@@ -44,6 +54,12 @@ export interface Beacon {
   reachMe: ReachMe[]
   proofs?: unknown[]
   accepts?: Accepts
+  /**
+   * Says that this can be taken as it stands, without negotiating, and where.
+   * It is an advertisement: what binds the lighter is the standing offer its
+   * approver has signed and left with that room.
+   */
+  firm?: FirmAdvert
   /** Ed25519 signature by `who` over the canonical JSON of every other field. */
   sig: string
 }
@@ -71,6 +87,7 @@ export function lightBeacon(id: Identity, input: BeaconInput, now = Date.now()):
       reachMe: input.reachMe,
       proofs: input.proofs,
       accepts: input.accepts,
+      firm: input.firm,
     }),
   )
   if (input.pow) content.proofs = [...(content.proofs ?? []), minePow(content, input.pow)]
@@ -143,6 +160,13 @@ function checkShape(b: Beacon): string | null {
       if (g.radiusKm !== undefined && !(Number.isFinite(g.radiusKm) && g.radiusKm >= 0))
         return 'scope.geo.radiusKm must be a non-negative number'
     }
+  }
+  if (b.firm !== undefined) {
+    const f = b.firm
+    if (!f || typeof f !== 'object' || typeof f.room !== 'string' || f.room.length > 512) return 'firm needs a room'
+    if (f.side !== 'pay' && f.side !== 'receive') return 'firm.side must be pay or receive'
+    if (typeof f.price !== 'number' || !(f.price > 0) || !Number.isFinite(f.price) || typeof f.currency !== 'string' || f.currency.length > 8) return 'firm needs a price and a currency'
+    if (f.conditions !== undefined && (!f.conditions || typeof f.conditions !== 'object' || Array.isArray(f.conditions))) return 'firm.conditions must be an object'
   }
   if (b.proofs !== undefined && !Array.isArray(b.proofs)) return 'proofs must be an array'
   if (b.accepts !== undefined) {

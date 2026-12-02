@@ -7,6 +7,7 @@ import {
   type Quote,
   type QuoteBody,
   type Receipt,
+  type StandingOffer,
   type Withdrawal,
   approveQuote,
   checkQuote,
@@ -16,7 +17,7 @@ import {
 } from '../core/receipt.js'
 import type { Negotiator, NegotiatorView } from '../negotiator.js'
 import { type Mandate, type Move, type Terms, approverFor, withinMandate } from './negotiation.js'
-import { type JoinRequest, ROOM_JOIN_CONTEXT, type RoomState, type RoomStatus } from './server.js'
+import { type FirmStatus, type JoinRequest, ROOM_FIRM_CONTEXT, ROOM_JOIN_CONTEXT, ROOM_TAKE_CONTEXT, type RoomState, type RoomStatus, type TakeRequest } from './server.js'
 
 export interface EnterRoomOptions {
   roomUrl: string
@@ -407,3 +408,108 @@ export const commitQuote = async (roomUrl: string, quote: Quote, approval: Appro
 
 export const withdrawFromQuote = async (roomUrl: string, quote: Quote, withdrawal: Withdrawal): Promise<RoomStatus> =>
   vetted(await ask(roomUrl, { t: 'withdraw', session: quote.session, withdrawal }), quote)
+
+// ---- Firm offers ---------------------------------------------------------------
+
+/** One exchange with a room that is answered by a single message of type `want`. */
+function exchange<T>(roomUrl: string, want: string, first: (challenge: { nonce: string; room: string }) => object, timeoutMs = 10_000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(roomUrl, { maxPayload: 64 * 1024 })
+    const done = (fn: () => void) => {
+      clearTimeout(timer)
+      ws.removeAllListeners('close')
+      fn()
+      ws.close()
+    }
+    const timer = setTimeout(() => done(() => reject(new Error('the room did not answer'))), timeoutMs)
+    ws.on('error', (e) => done(() => reject(e)))
+    ws.on('close', () => done(() => reject(new Error('the room closed the connection'))))
+    ws.on('message', (data) => {
+      const m = JSON.parse(data.toString())
+      if (m.t === 'challenge') ws.send(JSON.stringify(first(m)))
+      else if (m.t === want) done(() => resolve(m as T))
+      else if (m.t === 'refused') done(() => reject(new Error(`the room refused: ${m.reason}`)))
+    })
+  })
+}
+
+/** Leaves a signed standing offer with a room, which will then make deals on it. Returns how many places are left. */
+export const depositStanding = (roomUrl: string, offer: StandingOffer): Promise<FirmStatus> => exchange(roomUrl, 'firm', () => ({ t: 'standing', offer }))
+
+/** Asks a room how a firm offer is doing. Only the agent that lit the beacon may ask. */
+export const firmStatus = (roomUrl: string, identity: Identity, beacon: string): Promise<FirmStatus> =>
+  exchange(roomUrl, 'firm', (c) => signObject(identity, ROOM_FIRM_CONTEXT, { t: 'firm' as const, beacon, did: identity.did, nonce: c.nonce }))
+
+export interface TakeOptions {
+  roomUrl: string
+  identity: Identity
+  session: string
+  /** The beacon that advertises the firm offer. */
+  beacon: Beacon
+  /** The taker's own beacon, if this is a match for one. */
+  own?: Beacon
+  mandate: Mandate
+  timeoutMs?: number
+}
+
+/**
+ * Takes a firm offer: asks the room for a deal on exactly the terms the
+ * offer's owner signed. Nobody on the other side needs to be there. What comes
+ * back is a quote that holds a place for a short while; it becomes a deal when
+ * the taker's own approver approves it.
+ */
+export function takeFirm(opts: TakeOptions): Promise<Quote> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(opts.roomUrl, { maxPayload: 64 * 1024 })
+    const me = opts.identity.did
+    let roomDid: string | undefined
+    let signedBody: QuoteBody | undefined
+    const done = (fn: () => void) => {
+      clearTimeout(timer)
+      ws.removeAllListeners('close')
+      fn()
+      ws.close()
+    }
+    const fail = (message: string) => done(() => reject(new Error(message)))
+    const timer = setTimeout(() => fail('the room did not answer'), opts.timeoutMs ?? 15_000)
+    ws.on('error', (e) => done(() => reject(e)))
+    ws.on('close', () => fail('the room closed the connection'))
+    ws.on('message', (data) => {
+      const m = JSON.parse(data.toString())
+      if (m.t === 'challenge') {
+        roomDid = m.room
+        const req: TakeRequest = signObject(opts.identity, ROOM_TAKE_CONTEXT, { t: 'take' as const, session: opts.session, did: me, nonce: m.nonce, beacon: opts.beacon, own: opts.own, mandate: opts.mandate })
+        return ws.send(JSON.stringify(req))
+      }
+      if (m.t === 'refused') return fail(`the room refused: ${m.reason}`)
+      if (m.t === 'sign') {
+        const q = m.quote as QuoteBody
+        const self = q.parties?.find((p) => p.did === me)
+        const other = q.parties?.find((p) => p.did === opts.beacon.who)
+        // Sign only a quote that is on the offer advertised, is inside our own mandate, and names the right approver for us.
+        const advert = opts.beacon.firm
+        const fine =
+          q.kind === 'varde.quote' &&
+          q.room === roomDid &&
+          q.session === opts.session &&
+          !!q.standing &&
+          q.standing.party === opts.beacon.who &&
+          !!other &&
+          self?.side === opts.mandate.side &&
+          withinMandate(opts.mandate, q.terms.price, q.terms.conditions) &&
+          q.terms.currency.toUpperCase() === opts.mandate.currency.toUpperCase() &&
+          (!advert || (advert.price === q.terms.price && canonicalize(advert.conditions ?? {}) === canonicalize(q.terms.conditions ?? {}))) &&
+          self.approver === approverFor(opts.mandate, me, q.terms.price) &&
+          Date.parse(q.validUntil) > Date.now()
+        if (!fine) return fail('the room offered a quote that does not match the firm offer')
+        signedBody = q
+        return ws.send(JSON.stringify({ t: 'signed', sig: signQuote(opts.identity, q) }))
+      }
+      if (m.t === 'quote') {
+        const q = m.quote as Quote
+        if (checkQuote(q) !== null || canonicalize(quoteBody(q)) !== canonicalize(signedBody)) return fail('the room issued a quote that is not valid')
+        return done(() => resolve(q))
+      }
+    })
+  })
+}

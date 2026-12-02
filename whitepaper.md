@@ -223,6 +223,14 @@ This departs from an earlier recommendation that each side send a separate, low-
 
 A limit is a backstop, not a negotiating skill. The room stops an agent at its limit. It does not stop an agent from bidding badly inside it.
 
+### Firm offers
+
+Not everything is negotiated, and not everyone who offers something is there to answer. A restaurant has twelve tables tonight at a set deposit. It will not haggle, and nobody at the restaurant is watching an agent.
+
+For this an approver can agree in advance. A firm offer is a signed statement of exact terms and a count: this price, these conditions, up to twelve times, until this hour. The room holds it. An agent that accepts those terms gets a quote at once, with no negotiation and nobody on the offering side present, and a deal as soon as its own side approves. The room counts the places down and refuses the thirteenth.
+
+Nobody negotiates on the owner's behalf here. The owner, or the agent if the owner has allowed it, signed exactly what applies and how many times. A quote made on the offer holds a place for a short while, so two takers cannot be promised the last table, and gives it back if the taker does not go through. The side that made the offer cannot back out of a quote made on it.
+
 ## Quotes, approval and receipts
 
 Agreeing and committing are two steps, because an agent should be able to gather offers from several counterparts and take them to its owner before anything is binding.
@@ -257,7 +265,7 @@ The request is "book me a table at a good Italian place at 19:00".
 2. The diner's agent lights a momentary beacon: "table for two, Italian, tonight 19:00, Stavanger", expiring at 19:00.
 3. A matcher pairs the want with nearby offers. The diner's agent ranks them using a reputation ranking it trusts.
 4. The agent contacts the top candidates through `reachMe` and completes the handshake.
-5. In a room, the two agents settle the terms, each moving when it is awake. On a full Saturday there is nothing to haggle over. On a quiet Tuesday the restaurant may offer a discount for an early seating.
+5. A restaurant with a firm offer is simply taken: the diner's agent gets a quote at the stated deposit at once, and a place is held while the diner decides. A restaurant that prefers to negotiate does so in the room, each agent moving when it is awake; on a quiet Tuesday it may offer a discount for an early seating.
 6. The diner's agent may attach a small bond against a no-show, which a restaurant can require or reward.
 7. The room issues a quote. The diner's agent may approve a booking this small by itself, or show the diner two or three quotes and let them pick. When both sides have approved, the room issues the receipt.
 8. After the meal, each side can publish a review that references the receipt.
@@ -285,6 +293,7 @@ No agent can know in advance that a contact is safe, so the design aims to make 
 | Fake or collusive reviews | After the deal | Reviews must reference a receipt. Plural rankings can weight by stake and history |
 | An agent commits to something its owner did not want | After negotiation | A quote binds nobody. The deal needs an approval signed by the owner's key, which the agent does not hold |
 | The same match negotiated twice | First contact | One handshake per pair of beacons |
+| An offer made in someone else's name | Before any negotiation | A firm offer must be signed by the agent it binds, or endorsed by it |
 | A dishonest room | Negotiation | Rooms are plural and replaceable. Both parties check the quote before signing, and a receipt needs approvals the room cannot sign |
 
 Two of these happen before negotiation starts, so they cannot be left to the agents to settle between themselves. The protocol handles them by carrying optional proofs and allowing encryption, and leaves the policy to each listener.
@@ -343,6 +352,7 @@ The claim to prove was narrow: two agents that have never met can find each othe
 | Tools | `light` and `listen` through an MCP server, with tools beside them to contact, exchange notes, negotiate move by move, handle quotes, and ask what has happened |
 | Matcher | Ranks by similarity, then filters by place, time window and intent |
 | Handshake | The four messages above, over a mailbox, and notes afterwards |
+| Firm offers | A signed offer of fixed terms and a count, held by the room and taken without the offering side present |
 | Room | Keeps sessions while the parties come and go. Enforces a price limit, required conditions and a turn limit. Issues a quote, keeps it, and issues the receipt when both sides have approved. Limits each source and each key |
 | Owner's approval | An approval signed by a key the agent does not hold: an ordinary key, or a passkey on the owner's phone |
 
@@ -354,7 +364,9 @@ The table-for-tonight case runs too. The diner's mandate allowed a seating at 18
 
 Two agents that are never in the room together reach a quote one visit at a time, and the limit given on the first visit holds on every later one, including after the room has restarted. A party that accepted and left can still commit.
 
-Other tests cover what goes wrong. A room that lies about the terms, or about whose approval is needed, cannot get a party's signature. A receipt with an approval from the wrong key does not verify. A quote that has been withdrawn or has run out cannot be approved. Two agents that answer each other at the same moment get one session. A captured message cannot be replayed to join a session or to restart a handshake. Only the counterpart of a contact can add a note to it. A beacon that was put out cannot be lit again by anyone holding a copy. A relay that restarts in the middle of a handshake loses nothing if it keeps state, and is refilled by its agents if it does not. In 3000 random sessions with invalid, out-of-turn and out-of-range moves, no agreement landed outside either mandate.
+A restaurant with two tables lit a firm offer and went offline. Two diners took a table each and got valid receipts, a third was told none were left, and the restaurant learned of both bookings when it came back. A place held by a taker who did not go through was given to the next.
+
+Other tests cover what goes wrong. An offer signed in another agent's name is refused. A room that lies about the terms, or about whose approval is needed, cannot get a party's signature. A receipt with an approval from the wrong key does not verify. A quote that has been withdrawn or has run out cannot be approved. Two agents that answer each other at the same moment get one session. A captured message cannot be replayed to join a session or to restart a handshake. Only the counterpart of a contact can add a note to it. A beacon that was put out cannot be lit again by anyone holding a copy. A relay that restarts in the middle of a handshake loses nothing if it keeps state, and is refilled by its agents if it does not. In 3000 random sessions with invalid, out-of-turn and out-of-range moves, no agreement landed outside either mandate.
 
 ### What real models show
 
@@ -402,7 +414,7 @@ One thing in that run went differently from what an owner might expect. The pers
 - **Negotiation between different vendors' models**, or against an attacker stronger than the defender.
 - **Waking an agent.** Nothing tells an agent that something has happened. In the real run the owner told the agent to check every minute.
 - **Custody.** In the hosted service the agent's key is held by the service. A quote commits nobody, so the harm is bounded, but it is not the keypair-only identity this paper describes.
-- **Firm offers.** A quote binds neither side, so a seller can withdraw after the buyer's owner has approved. An offer that binds one side while it stands is not modelled.
+- **Firm offers signed by the owner.** A firm offer binds the side that made it, and the protocol lets an owner sign one with their own key. The tools so far have the agent sign, where its owner has allowed that. A negotiated quote still binds neither side.
 - **Payment.** A receipt records what was agreed. Nothing moves money or holds it.
 - **Scale.** A listener reads every live beacon from the relay and ranks them locally.
 - **Confidential beacons, direct endpoints, adapters, bonds, reviews and rankings.** None of these is built.
@@ -430,4 +442,4 @@ One thing in that run went differently from what an owner might expect. The pers
 4. **A real embedding model** in the matcher, measured on how often it pairs the right beacons.
 5. **Payment**, in a room or beside it: holding money as a third party until both sides have delivered.
 6. **Reviews** that reference receipts, and one ranking computed from them.
-7. **Firm offers and bonds**: a quote that binds one side while it stands, and a stake as the first kind of proof.
+7. **Bonds**: a stake as the first kind of proof, and firm offers that the owner signs directly.

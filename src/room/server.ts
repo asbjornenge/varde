@@ -11,15 +11,18 @@ import {
   type Receipt,
   type Withdrawal,
   checkApproval,
+  type StandingOffer,
   checkQuote,
+  checkStanding,
   checkWithdrawal,
   issueReceipt,
+  partiesToApprove,
   signQuote,
   verifyQuoteSig,
 } from '../core/receipt.js'
 import { canonicalize } from '../core/canonical.js'
 import { Bucket, addressOf, perMinute } from '../core/limits.js'
-import { type Mandate, type Move, type MoveEvent, Negotiation, type NegotiationSnapshot, type Terms, approverFor, checkMandate } from './negotiation.js'
+import { type Mandate, type Move, type MoveEvent, Negotiation, type NegotiationSnapshot, type Terms, approverFor, checkMandate, withinMandate } from './negotiation.js'
 
 /**
  * A room is a neutral service two agents enter to negotiate under rules
@@ -49,6 +52,8 @@ export interface RoomOptions {
    * that has not reached a quote by then ends. Default 7 days.
    */
   sessionTtlMs?: number
+  /** How long a quote on a firm offer stands while the taker decides. It holds one of the offer's places. Default 15 minutes. */
+  firmHoldMs?: number
   /** How long a quote stands when neither mandate says. Default 24 hours. */
   defaultHoldMs?: number
   /** The longest a quote may stand, whatever the mandates say. Default 7 days. */
@@ -78,6 +83,32 @@ export interface Room {
 }
 
 export const ROOM_JOIN_CONTEXT = 'room-join'
+export const ROOM_TAKE_CONTEXT = 'room-take'
+export const ROOM_FIRM_CONTEXT = 'room-firm'
+
+/** A request to take a firm offer: a deal on exactly the terms its owner signed, with nobody on that side present. */
+export interface TakeRequest {
+  t: 'take'
+  session: string
+  did: string
+  nonce: string
+  /** The beacon the firm offer belongs to, in full: it shows who lit it. */
+  beacon: Beacon
+  /** The taker's own beacon, if this is a match for one. */
+  own?: Beacon
+  mandate: Mandate
+  sig: string
+}
+
+/** What the lighter of a beacon is told about its firm offer. */
+export interface FirmStatus {
+  t: 'firm'
+  beacon: string
+  offer?: StandingOffer
+  /** How many more deals can be made on it. */
+  left: number
+  deals: { state: DealState; quote: Quote; receipt?: Receipt }[]
+}
 
 export interface JoinRequest {
   t: 'join'
@@ -180,10 +211,13 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
   /** Who is connected right now, per session and party. */
   const present = new Map<string, Map<string, Set<WebSocket>>>()
   const deals = new Map<string, Deal>()
+  /** Firm offers, by the id of the beacon each belongs to, and how many quotes have been made on each. */
+  const standing = new Map<string, { offer: StandingOffer; serial: number }>()
   const watchers = new Map<string, Set<WebSocket>>()
 
   if (opts.dataFile && existsSync(opts.dataFile)) {
-    const saved = JSON.parse(readFileSync(opts.dataFile, 'utf8')) as { deals?: Deal[]; sessions?: Session[] }
+    const saved = JSON.parse(readFileSync(opts.dataFile, 'utf8')) as { deals?: Deal[]; sessions?: Session[]; standing?: { offer: StandingOffer; serial: number }[] }
+    for (const x of saved.standing ?? []) if (checkStanding(x.offer, now()) === null) standing.set(x.offer.beacon, x)
     for (const d of saved.deals ?? []) if (checkQuote(d.quote) === null && d.quote.room === opts.identity.did) deals.set(d.quote.session, d)
     for (const s of saved.sessions ?? []) sessions.set(s.id, s)
   }
@@ -195,7 +229,7 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
       if (s) s.negotiation = n.snapshot()
     }
     const tmp = `${opts.dataFile}.tmp`
-    writeFileSync(tmp, JSON.stringify({ deals: [...deals.values()], sessions: [...sessions.values()] }), { mode: 0o600 })
+    writeFileSync(tmp, JSON.stringify({ deals: [...deals.values()], sessions: [...sessions.values()], standing: [...standing.values()] }), { mode: 0o600 })
     renameSync(tmp, opts.dataFile)
   }
 
@@ -435,9 +469,10 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
       const problem = checkApproval(approval, d.quote)
       if (problem) return send(ws, { t: 'refused', reason: problem })
       d.approvals[approval.party] = approval
-      const [a, b] = d.quote.parties.map((p) => d.approvals[p.did])
-      if (a && b) {
-        d.receipt = issueReceipt(opts.identity, d.quote, [a, b], now())
+      // On a firm offer the offering side approved beforehand, so the taker's approval completes the deal.
+      const given = partiesToApprove(d.quote).map((did) => d.approvals[did])
+      if (given.every(Boolean)) {
+        d.receipt = issueReceipt(opts.identity, d.quote, given, now())
         d.state = 'agreed'
       }
       persist()
@@ -451,6 +486,8 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
     watch(ws, session as string)
     if (d.state === 'agreed') return send(ws, { t: 'refused', reason: 'the deal is already made' })
     if (d.state === 'quoted') {
+      // A firm offer binds the side that made it for as long as a taker's quote stands.
+      if (d.quote.standing && withdrawal?.party === d.quote.standing.party) return send(ws, { t: 'refused', reason: 'a firm offer cannot be withdrawn from a quote already made on it' })
       const problem = checkWithdrawal(withdrawal, d.quote)
       if (problem) return send(ws, { t: 'refused', reason: problem })
       d.state = 'withdrawn'
@@ -458,6 +495,89 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
       persist()
     }
     announce(session as string, d)
+  }
+
+  // ---- Firm offers -----------------------------------------------------------
+
+  /** Places taken on a firm offer: deals made, and quotes still standing that hold a place. */
+  function taken(beacon: string): number {
+    let n = 0
+    for (const [session, d] of deals) {
+      if (d.quote.standing?.beacon !== beacon) continue
+      deal(session)
+      if (d.state === 'quoted' || d.state === 'agreed') n++
+    }
+    return n
+  }
+
+  function deposit(ws: WebSocket, offer: StandingOffer) {
+    const problem = checkStanding(offer, now())
+    if (problem) return send(ws, { t: 'refused', reason: problem })
+    const existing = standing.get(offer.beacon)
+    // Only the key that signed an offer can replace it, and only with a newer one.
+    if (existing && (existing.offer.by !== offer.by || existing.offer.party !== offer.party || Date.parse(offer.at) <= Date.parse(existing.offer.at)))
+      return send(ws, { t: 'refused', reason: 'there is already a firm offer for that beacon' })
+    if (!existing && standing.size >= 100_000) return send(ws, { t: 'refused', reason: 'this room holds too many firm offers' })
+    standing.set(offer.beacon, { offer, serial: existing?.serial ?? 0 })
+    persist()
+    send(ws, { t: 'firm', beacon: offer.beacon, offer, left: Math.max(0, offer.count - taken(offer.beacon)), deals: [] } satisfies FirmStatus)
+  }
+
+  /** A taker asks for a deal on a firm offer. If there is a place and the terms fit its mandate, it is asked to sign the quote. */
+  function take(ws: WebSocket, challenge: string, req: TakeRequest): { body: QuoteBody; did: string } | string {
+    if (!req || typeof req.session !== 'string' || req.session.length < 16 || req.session.length > 128) return 'take needs a session id'
+    if (!isDid(req.did) || req.nonce !== challenge) return 'stale challenge'
+    if (!verifyObject(req.did, ROOM_TAKE_CONTEXT, req)) return 'bad signature'
+    const bad = checkMandate(req.mandate)
+    if (bad) return bad
+    if (checkBeacon(req.beacon, now()) !== null) return 'that beacon is not valid'
+    if (req.own !== undefined && (checkBeacon(req.own, now()) !== null || req.own.who !== req.did)) return 'your own beacon is not valid'
+    const id = beaconId(req.beacon)
+    const s = standing.get(id)
+    if (!s || s.offer.party !== req.beacon.who || checkStanding(s.offer, now()) !== null) return 'there is no firm offer for that beacon'
+    const o = s.offer
+    if (req.did === o.party) return 'you cannot take your own offer'
+    if (sessions.has(req.session) || deals.has(req.session)) return 'that session id is in use'
+    if (taken(id) >= o.count) return 'none left'
+    // The taker's own limit is checked here like any other, though there is nothing to negotiate.
+    if (req.mandate.side === o.side || req.mandate.currency.toUpperCase() !== o.terms.currency.toUpperCase()) return 'the offer does not fit your side or currency'
+    if (!withinMandate(req.mandate, o.terms.price, o.terms.conditions)) return 'outside your mandate'
+    const hold = Math.min(opts.firmHoldMs ?? 15 * 60_000, Date.parse(o.validUntil) - now())
+    s.serial++
+    const body: QuoteBody = {
+      v: 1,
+      kind: 'varde.quote',
+      room: opts.identity.did,
+      session: req.session,
+      parties: [
+        { did: o.party, side: o.side, beacon: id, approver: o.by },
+        { did: req.did, side: req.mandate.side, ...(req.own ? { beacon: beaconId(req.own) } : {}), approver: approverFor(req.mandate, req.did, o.terms.price) },
+      ],
+      terms: o.terms,
+      turns: 0,
+      at: new Date(now()).toISOString(),
+      validUntil: new Date(now() + hold).toISOString(),
+      standing: o,
+      serial: s.serial,
+    }
+    send(ws, { t: 'sign', session: req.session, quote: body })
+    return { body, did: req.did }
+  }
+
+  /** Tells the lighter of a beacon how its firm offer is doing. Only the lighter may ask: the answer names its counterparts. */
+  function firm(ws: WebSocket, challenge: string, m: { beacon?: unknown; did?: unknown; nonce?: unknown; sig?: unknown }) {
+    const s = typeof m.beacon === 'string' ? standing.get(m.beacon) : undefined
+    if (!s || m.did !== s.offer.party || m.nonce !== challenge || !verifyObject(s.offer.party, ROOM_FIRM_CONTEXT, m))
+      return send(ws, { t: 'refused', reason: 'no firm offer of yours for that beacon' })
+    const mine = [...deals.entries()].filter(([, d]) => d.quote.standing?.beacon === s.offer.beacon)
+    for (const [session] of mine) deal(session)
+    send(ws, {
+      t: 'firm',
+      beacon: s.offer.beacon,
+      offer: s.offer,
+      left: Math.max(0, s.offer.count - taken(s.offer.beacon)),
+      deals: mine.map(([, d]) => ({ state: d.state, quote: d.quote, ...(d.receipt ? { receipt: d.receipt } : {}) })),
+    } satisfies FirmStatus)
   }
 
   const sweep = setInterval(() => {
@@ -485,6 +605,8 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
     const bucket = new Bucket(opts.messageBurst ?? 60, opts.messagesPerSecond ?? 20)
     const challenge = nonce()
     let at: { session: Session; did: string } | undefined
+    /** A quote on a firm offer that this connection has been asked to sign. */
+    let taking: { body: QuoteBody; did: string } | undefined
     send(ws, { t: 'challenge', nonce: challenge, room: opts.identity.did })
     ws.on('error', () => ws.terminate())
     ws.on('close', () => {
@@ -512,6 +634,29 @@ export async function startRoom(opts: RoomOptions): Promise<Room> {
         if (!d) return send(ws, { t: 'refused', reason: 'no quote for that session' })
         watch(ws, m.session as string)
         return send(ws, statusOf(m.session as string, d))
+      }
+
+      if (m.t === 'standing') return deposit(ws, m.offer as StandingOffer)
+      if (m.t === 'firm') return firm(ws, challenge, m)
+      if (m.t === 'take' && !at && !taking) {
+        if (!addressState(address).sessions.take()) return send(ws, { t: 'refused', reason: 'rate limited' })
+        const result = take(ws, challenge, m as unknown as TakeRequest)
+        if (typeof result === 'string') return send(ws, { t: 'refused', reason: result })
+        taking = result
+        return
+      }
+      if (taking) {
+        if (m.t !== 'signed' || typeof m.sig !== 'string' || !verifyQuoteSig(taking.did, taking.body, m.sig)) return send(ws, { t: 'refused', reason: 'bad quote signature' })
+        const { body, did } = taking
+        taking = undefined
+        // Places may have gone while the taker was signing.
+        const s = standing.get(body.standing!.beacon)
+        if (!s || taken(s.offer.beacon) >= s.offer.count || deals.has(body.session)) return send(ws, { t: 'refused', reason: 'none left' })
+        const quote: Quote = { ...body, sigs: { [opts.identity.did]: signQuote(opts.identity, body), [did]: m.sig } }
+        deals.set(body.session, { state: 'quoted', quote, approvals: {} })
+        watch(ws, body.session)
+        persist()
+        return send(ws, { t: 'quote', session: body.session, quote })
       }
 
       if (!at) {

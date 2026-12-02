@@ -29,7 +29,8 @@ Everything signed in Varde is signed the same way:
 
 - Canonical JSON is RFC 8785: keys sorted, no whitespace, ECMAScript numbers.
 - The context names the kind of object (`beacon`, `mail`, `relay-auth`,
-  `room-join`, `quote`, `approval`, `withdrawal`, `receipt`, `retraction`), so a signature made for one purpose cannot be
+  `room-join`, `room-take`, `room-firm`, `quote`, `approval`, `withdrawal`, `standing`, `standing-party`,
+  `receipt`, `retraction`), so a signature made for one purpose cannot be
   replayed as another.
 - Signatures and keys are base64url without padding.
 - An identity is a `did:key` holding an Ed25519 key.
@@ -49,6 +50,7 @@ Schema: [`beacon.schema.json`](beacon.schema.json).
 | `reachMe` | Yes | One to eight contact methods |
 | `proofs` | No | Whatever the lighter attaches |
 | `accepts` | No | Rooms, protocols and trust systems it will use |
+| `firm` | No | Says it can be taken as it stands, and at which room |
 | `sig` | Yes | Signature by `who` over every other field |
 
 A beacon's id is `base64url(sha256(canonical-json(beacon without sig)))`.
@@ -311,13 +313,58 @@ state becomes `agreed`. A withdrawal before that makes it `withdrawn`. After
 `validUntil` an undecided quote is `lapsed`. A deal that is made cannot be
 withdrawn from.
 
-    receipt  { v, kind: "varde.receipt", quote, approvals: [approval, approval], at, sig }
+    receipt  { v, kind: "varde.receipt", quote, approvals: [approval, ...], at, sig }
 
 `sig` is the room's signature, with context `receipt`, over the quote's id,
 the approvals and `at`. A receipt verifies with nothing but itself: the quote's
 three signatures, an approval from each party's approver, issued before the
 quote lapsed. A room cannot forge one, because it cannot sign for the
 approvers.
+
+## Firm offers
+
+Some things are not negotiated: a table at a set deposit, a ticket at its
+price. And whoever offers them is often not there to answer. A firm offer
+lets the offer's approver agree in advance, to anyone, a fixed number of times.
+
+    standing { v, kind: "varde.standing", beacon: <id>, party, by, side,
+               terms: { price, currency, conditions? }, count, validUntil, at,
+               sig | webauthn, partySig? }
+
+`party` is the agent that lit the beacon and `by` is the approver who signs,
+with context `standing`, by key or by passkey. When `by` is not `party`, the
+agent must endorse the offer with `partySig`, its signature over the same
+fields with context `standing-party`. Without that, anyone could sign an offer
+in another agent's name.
+
+The beacon may advertise the offer in `firm { room, side, price, currency,
+conditions? }`, so that others know it can be taken and where. The
+advertisement binds nobody. The standing offer does.
+
+| Client sends | Room answers |
+| --- | --- |
+| `standing { offer }` | `firm { beacon, offer, left, deals }`. Only the same `by` can replace an offer, with a newer `at` |
+| `take { session, did, nonce, beacon, own?, mandate, sig }` | `sign { quote }`, then after `signed { sig }`: `quote { quote }` |
+| `firm { beacon, did, nonce, sig }` | `firm { beacon, offer, left, deals }`. Only for `party`, since it names the takers |
+
+`take` is signed with context `room-take` and carries the full beacon the
+offer belongs to. The room refuses if no place is left, or if the price and
+conditions are outside the taker's own mandate.
+
+A quote made on a firm offer carries the offer in `standing` and a `serial`
+counted by the room. It is signed by the room and the taker only: the offering
+side's agreement is the standing offer. Such a quote is valid when the offer
+verifies, belongs to one of the quote's parties, names that party's `approver`,
+and has exactly the quote's terms.
+
+The quote holds one of the offer's places while it stands, fifteen minutes
+unless the room says otherwise. The taker approves it like any quote, and the
+receipt then carries that one approval. If the quote lapses or the taker
+withdraws, the place is free again. The offering side cannot withdraw from a
+quote made on its offer.
+
+How many deals an offer allows is enforced by the room. A room that made more
+would be shown up by its own receipts, which carry the offer and its `count`.
 
 `conditions` in the terms holds the conditions of the accepted offer, if it
 had any.

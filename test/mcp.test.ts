@@ -62,7 +62,7 @@ test('with only the MCP tools: beacons, a quote, the owner\'s approval from the 
   const asOwner = (...args: string[]) => node('src/bin/owner.ts', args, { VARDE_OWNER_HOME: ownerHome, VARDE_HOME: buyerHome })
   assert.deepEqual(
     (await seller.listTools()).tools.map((t) => t.name).sort(),
-    ['beacons', 'commit', 'contact', 'contacts', 'douse', 'light', 'listen', 'message', 'messages', 'move', 'negotiate', 'news', 'quotes', 'withdraw'],
+    ['beacons', 'commit', 'contact', 'contacts', 'douse', 'light', 'listen', 'message', 'messages', 'move', 'negotiate', 'news', 'quotes', 'take', 'withdraw'],
   )
 
   const offer = await call(seller, 'light', { what: 'Selling a used iPad Air, 64 GB', intent: 'offer', where: 'Stavanger', ttlHours: 720 })

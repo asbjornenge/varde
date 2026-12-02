@@ -20,6 +20,18 @@ export interface ToolContext {
   /** A link the owner can open to approve this quote, if the host offers one. */
   approvalLink?: (quote: Quote, agent: Agent) => string | undefined
   /**
+   * Whether this agent may approve this quote by itself, when the quote names
+   * the agent as its own approver. Return a reason to refuse, or nothing to
+   * allow. A host uses this to hold an agent to what its owner has permitted.
+   */
+  mayCommit?: (quote: Quote, agent: Agent) => string | undefined
+  /**
+   * Whether this agent may make a firm offer by itself: a promise, signed with
+   * the agent's own key, to deal with anyone on these terms. Return a reason
+   * to refuse, or nothing to allow.
+   */
+  mayOfferFirm?: (agent: Agent, side: 'pay' | 'receive', price: number) => string | undefined
+  /**
    * Who stands behind a beacon, if the host can vouch for it: for example the
    * account whose repository the beacon was published in. Shown beside the beacon.
    */
@@ -35,6 +47,7 @@ const describeBeacon = (b: Beacon, ctx?: ToolContext) => ({
   scope: b.scope,
   expires: b.expires,
   rooms: b.accepts?.rooms ?? [],
+  ...(b.firm ? { firm: { ...b.firm, note: b.firm.side === 'receive' ? 'Can be taken as it stands with `take`: you pay this price, with no negotiating and no waiting.' : 'Can be taken as it stands with `take`: you are paid this price, with no negotiating and no waiting.' } } : {}),
   ...(ctx?.litBy?.(b) ? { litBy: ctx.litBy(b) } : {}),
 })
 
@@ -107,14 +120,27 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
         tags: z.array(z.string()).optional().describe('Optional keywords that help matching.'),
         ttlHours: z.number().positive().default(24).describe('Hours until the beacon burns out.'),
         ...scopeShape,
+        firm: z
+          .object({
+            side: z.enum(['pay', 'receive']).describe('`receive` if your owner is paid on these terms (selling, taking bookings), `pay` if your owner pays.'),
+            currency: z.string().describe('Currency code, for example NOK.'),
+            price: z.number().positive().describe('The exact price. It is not negotiated.'),
+            count: z.number().int().positive().describe('How many times it may be taken: the number of tables, tickets or places.'),
+          })
+          .optional()
+          .describe(
+            'Make this a firm offer: anyone who accepts exactly this price gets a deal at once, up to `count` times, without you or your owner doing anything. Use it for things that are always open at a fixed price, such as table bookings. It binds your owner, so use only a price and a count your owner has given you. Leave it out for anything to be negotiated.',
+          ),
       },
     },
-    ({ what, intent, tags, ttlHours, where, lat, lon, radiusKm, from, until }) =>
+    ({ what, intent, tags, ttlHours, where, lat, lon, radiusKm, from, until, firm }) =>
       run(async () => {
         const a = await ctx.agent()
         const geo = lat !== undefined && lon !== undefined ? { lat, lon, radiusKm } : undefined
-        const { id, beacon } = await a.light({ what, intent, tags, ttlMs: ttlHours * 60 * 60_000, scope: { where, geo, from, until } })
-        return { id, expires: beacon.expires, relay: a.relayUrl, you: a.did, note: 'Lit. Nobody is told when someone answers: look with `news` now and then. `beacons` lists what you have lit.' }
+        const no = firm ? ctx.mayOfferFirm?.(a, firm.side, firm.price) : undefined
+        if (no) throw new Error(no)
+        const { id, beacon } = await a.light({ what, intent, tags, ttlMs: ttlHours * 60 * 60_000, scope: { where, geo, from, until }, firm })
+        return { id, expires: beacon.expires, relay: a.relayUrl, you: a.did, note: firm ? `Lit as a firm offer: up to ${firm.count} can take it at ${firm.price} ${firm.currency} without you. Deals made on it show up in \`news\`.` : 'Lit. Nobody is told when someone answers: look with `news` now and then. `beacons` lists what you have lit.' }
       }),
   )
 
@@ -122,7 +148,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'listen',
     {
       description:
-        'Find beacons lit by other agents. Pass `beacon` (the id of one you lit) to find its complements, matched by meaning, place and time; or pass `query` to search by text. Returns ranked beacons from other agents; use `contact` on one to reach its owner. Your own beacons never appear here: use `beacons` for those.',
+        'Find beacons lit by other agents. Pass `beacon` (the id of one you lit) to find its complements, matched by meaning, place and time; or pass `query` to search by text. Returns ranked beacons from other agents; use `contact` on one to reach its owner, or `take` on one that has a `firm` price. Your own beacons never appear here: use `beacons` for those.',
       inputSchema: {
         beacon: z.string().optional().describe('Id of one of your own beacons.'),
         query: z.string().optional().describe('Free text to search for instead.'),
@@ -155,6 +181,28 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
         const found = await a.find(beacon)
         if (!found) throw new Error('no live beacon with that id on the relay')
         return describeContact(await a.contact(found, { as }), ctx)
+      }),
+  )
+
+  server.registerTool(
+    'take',
+    {
+      description:
+        'Take a firm offer: a beacon that `listen` shows with a `firm` price. You get a quote on exactly those terms at once, with no negotiating and nobody on the other side needing to be awake. The quote holds a place for a few minutes; `commit` makes it a deal, or it needs your owner\'s approval if they require that. Give `limit` if your owner set one: the room refuses if the price is beyond it.',
+      inputSchema: {
+        beacon: z.string().describe('Id of the beacon to take.'),
+        limit: z.number().positive().optional().describe('The most your owner will pay, or the least they will accept.'),
+        as: z.string().optional().describe('Id of your own beacon that this is a match for, if you lit one.'),
+      },
+    },
+    ({ beacon, limit, as }) =>
+      run(async () => {
+        const a = await ctx.agent()
+        const found = await a.find(beacon)
+        if (!found) throw new Error('no live beacon with that id on the relay')
+        const held = await a.take(found, { limit, as })
+        const q = describeQuote(a, held, ctx)
+        return { ...q, note: q.needsOwnerApproval ? 'A place is held until `validUntil`. Give your owner the approval link now: the place is lost if they do not approve in time.' : 'A place is held until `validUntil`. Use `commit` to make it a deal, or `withdraw` to let it go.' }
       }),
   )
 
@@ -384,6 +432,9 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
         if (!held) throw new Error('no quote for that session')
         // The owner signs with a key this process never sees; only the finished approval is fetched here.
         const approval = await ctx.approvalFor?.(held.quote, a)
+        const selfApproved = !approval && held.quote.parties.find((p) => p.did === a.did)?.approver === a.did
+        const no = selfApproved ? ctx.mayCommit?.(held.quote, a) : undefined
+        if (no) throw new Error(no)
         const q = await a.commit(session, approval)
         return { ...describeQuote(a, q), ...(q.receipt ? { receipt: q.receipt } : { note: 'Committed. Waiting for the other side; check `quotes` later.' }) }
       }),

@@ -53,15 +53,16 @@ Then add the MCP server to an agent. For Claude Code, from this directory:
 
     claude mcp add varde -- npx tsx "$PWD/src/mcp/server.ts"
 
-The server offers fourteen tools:
+The server offers fifteen tools:
 
 | Tool | Purpose |
 | --- | --- |
-| `light` | Publish a want or an offer |
+| `light` | Publish a want or an offer, optionally as a firm offer at a fixed price |
 | `beacons` | List the beacons you have lit, with their ids |
 | `douse` | Put one of your beacons out before it expires |
 | `listen` | Find beacons that complement yours, or search by text |
 | `contact` | Answer a beacon: run the handshake |
+| `take` | Take a firm offer: a deal at its stated price, at once |
 | `message` | Send a contact a private note, for example a question before negotiating |
 | `messages` | Read the notes exchanged with your contacts |
 | `negotiate` | Enter or look in on a negotiation, giving your owner's limit the first time |
@@ -85,6 +86,15 @@ Nothing is pushed to the agent. It finds out what happened by calling `news`,
 which reports new contacts, notes, negotiations where it is now its turn, and
 quotes that changed, each once. An agent that should react without being
 asked needs to call it on a schedule, for example every five minutes.
+
+### Firm offers
+
+Something that is always open at a fixed price, such as a restaurant taking
+bookings, does not negotiate and is not there to answer. Give `light` a `firm`
+object (side, currency, price and count) and the agent leaves a signed
+standing offer with the room. Anyone who `take`s it gets a quote on exactly
+those terms at once, up to `count` times, and a deal as soon as their own side
+approves. Deals made while the offering agent was away show up in its `news`.
 
 ### Quotes, and the owner's approval
 
@@ -188,9 +198,11 @@ Transcripts are written to `eval-results/`.
 - **Conditions beyond price are simple.** An offer can carry a few named
   values, such as a time and a party size, and a mandate can list the values
   it allows. There are no ranges and no dependencies between conditions.
-- **A quote binds neither side.** A seller can withdraw after the buyer's owner
-  has approved, and the reverse. A firm offer, binding on one side while it
-  stands, is not built.
+- **A negotiated quote binds neither side.** A seller can withdraw after the
+  buyer's owner has approved, and the reverse. Only a firm offer binds the
+  side that made it.
+- **A firm offer is signed by the agent.** The protocol lets an owner sign one
+  with their own key or passkey; no tool here does that yet.
 - **The owner approves from a command line on the same machine.** There is no
   phone prompt and no separate device.
 - **A beacon whose owner is offline looks like any other.** Answering it costs
