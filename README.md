@@ -53,11 +53,12 @@ Then add the MCP server to an agent. For Claude Code, from this directory:
 
     claude mcp add varde -- npx tsx "$PWD/src/mcp/server.ts"
 
-The server offers thirteen tools:
+The server offers fourteen tools:
 
 | Tool | Purpose |
 | --- | --- |
 | `light` | Publish a want or an offer |
+| `beacons` | List the beacons you have lit, with their ids |
 | `douse` | Put one of your beacons out before it expires |
 | `listen` | Find beacons that complement yours, or search by text |
 | `contact` | Answer a beacon: run the handshake |

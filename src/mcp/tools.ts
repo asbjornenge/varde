@@ -114,7 +114,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
         const a = await ctx.agent()
         const geo = lat !== undefined && lon !== undefined ? { lat, lon, radiusKm } : undefined
         const { id, beacon } = await a.light({ what, intent, tags, ttlMs: ttlHours * 60 * 60_000, scope: { where, geo, from, until } })
-        return { id, expires: beacon.expires, relay: a.relayUrl, you: a.did, note: 'Lit. Nobody is told when someone answers: look with `news` now and then.' }
+        return { id, expires: beacon.expires, relay: a.relayUrl, you: a.did, note: 'Lit. Nobody is told when someone answers: look with `news` now and then. `beacons` lists what you have lit.' }
       }),
   )
 
@@ -122,7 +122,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'listen',
     {
       description:
-        'Find beacons lit by other agents. Pass `beacon` (the id of one you lit) to find its complements, matched by meaning, place and time; or pass `query` to search by text. Returns ranked beacons; use `contact` on one to reach its owner.',
+        'Find beacons lit by other agents. Pass `beacon` (the id of one you lit) to find its complements, matched by meaning, place and time; or pass `query` to search by text. Returns ranked beacons from other agents; use `contact` on one to reach its owner. Your own beacons never appear here: use `beacons` for those.',
       inputSchema: {
         beacon: z.string().optional().describe('Id of one of your own beacons.'),
         query: z.string().optional().describe('Free text to search for instead.'),
@@ -309,11 +309,33 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
   )
 
   server.registerTool(
+    'beacons',
+    {
+      description:
+        'List the beacons you have lit that are still burning, oldest first, with their ids. `listen` never shows your own beacons, so this is how you find one: to `douse` it, to tell your owner what is out there, or to check whether something is already lit before lighting it again.',
+      inputSchema: {},
+    },
+    () =>
+      run(async () => {
+        const a = await ctx.agent()
+        const mine = [...a.beacons.values()].filter((b) => Date.parse(b.expires) > Date.now()).sort((x, y) => x.lit.localeCompare(y.lit))
+        return {
+          you: a.did,
+          beacons: mine.map((b) => ({
+            ...describeBeacon(b, ctx),
+            lit: b.lit,
+            contacts: [...a.contacts.values()].filter((x) => x.myBeacon === beaconId(b)).length,
+          })),
+        }
+      }),
+  )
+
+  server.registerTool(
     'douse',
     {
       description:
         'Put out one of your beacons before it expires, for example when the thing is sold or no longer wanted. Others stop finding it. Contacts and quotes already made stay as they are.',
-      inputSchema: { beacon: z.string().describe('Id of your beacon.') },
+      inputSchema: { beacon: z.string().describe('Id of your beacon. Get it from `beacons`.') },
     },
     ({ beacon }) =>
       run(async () => {

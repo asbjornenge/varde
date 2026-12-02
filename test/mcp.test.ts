@@ -62,11 +62,15 @@ test('with only the MCP tools: beacons, a quote, the owner\'s approval from the 
   const asOwner = (...args: string[]) => node('src/bin/owner.ts', args, { VARDE_OWNER_HOME: ownerHome, VARDE_HOME: buyerHome })
   assert.deepEqual(
     (await seller.listTools()).tools.map((t) => t.name).sort(),
-    ['commit', 'contact', 'contacts', 'douse', 'light', 'listen', 'message', 'messages', 'move', 'negotiate', 'news', 'quotes', 'withdraw'],
+    ['beacons', 'commit', 'contact', 'contacts', 'douse', 'light', 'listen', 'message', 'messages', 'move', 'negotiate', 'news', 'quotes', 'withdraw'],
   )
 
   const offer = await call(seller, 'light', { what: 'Selling a used iPad Air, 64 GB', intent: 'offer', where: 'Stavanger', ttlHours: 720 })
   const want = await call(buyer, 'light', { what: 'Looking for a used iPad Air, under 4000 kr', intent: 'want', where: 'Stavanger area' })
+  // An agent finds its own beacons with `beacons`, since `listen` only shows other people's.
+  const mine = await call(buyer, 'beacons')
+  assert.deepEqual(mine.beacons.map((b: any) => [b.id, b.intent, b.contacts]), [[want.id, 'want', 0]])
+  assert.equal((await call(buyer, 'listen', { query: 'used iPad Air' })).matches.some((m: any) => m.id === want.id), false)
   const heard = await call(buyer, 'listen', { beacon: want.id })
   assert.equal(heard.matches[0].id, offer.id)
 
