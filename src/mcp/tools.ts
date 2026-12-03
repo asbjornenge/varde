@@ -77,7 +77,14 @@ const describeQuote = (a: Agent, q: HeldQuote, ctx?: ToolContext) => {
     youApproved: q.approved.includes(a.did),
     counterpartApproved: q.approved.includes(theirs.did),
     needsOwnerApproval: mine.approver !== a.did,
-    ...(q.state === 'quoted' && mine.approver !== a.did && !q.approved.includes(a.did) && ctx?.approvalLink ? { approvalLink: ctx.approvalLink(q.quote, a) } : {}),
+    ...(q.receipt ? { madeAt: q.receipt.at } : {}),
+    ...(q.state === 'quoted' && mine.approver !== a.did && !q.approved.includes(a.did) && ctx?.approvalLink
+      ? {
+          approvalLink: ctx.approvalLink(q.quote, a),
+          approvalNote:
+            'Approving at this link is your owner\'s binding yes, not a preview: say so when you give it to them. If the other side has approved, the deal is made the moment they do. You do not commit afterwards; use `quotes` to see where it stands.',
+        }
+      : {}),
   }
 }
 
@@ -420,7 +427,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'commit',
     {
       description:
-        'Say a binding yes to a quote. The deal is made, and a receipt issued, once the other side has committed too. If the quote needs your owner\'s approval, this only works after the owner has approved it; until then it fails and you should ask your owner. Commit to one quote, then `withdraw` from the others you no longer want.',
+        'Say a binding yes to a quote. The deal is made, and a receipt issued, once the other side has committed too. If the quote needs your owner\'s approval, this only works after the owner has approved it; until then it fails and you should ask your owner. Commit to one quote, then `withdraw` from the others you no longer want. Before you commit or ask your owner to approve, look at `quotes` for a deal already made with the same counterpart or for the same thing, and tell your owner if there is one: a second deal is a second deal, not a replacement. When a deal is made from a beacon of yours for something there is only one of, `douse` that beacon so it is not sold twice.',
       inputSchema: { session: z.string().describe('Session id of the quote.') },
     },
     ({ session }) =>
