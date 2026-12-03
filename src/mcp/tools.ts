@@ -36,6 +36,8 @@ export interface ToolContext {
    * account whose repository the beacon was published in. Shown beside the beacon.
    */
   litBy?: (beacon: Beacon) => Record<string, unknown> | undefined
+  /** A name for the party behind a key, where the host knows one: a handle, say. */
+  whoIs?: (did: string) => string | undefined
 }
 
 const describeBeacon = (b: Beacon, ctx?: ToolContext) => ({
@@ -55,6 +57,7 @@ const describeContact = (x: Contact, ctx?: ToolContext) => ({
   session: x.session,
   role: x.role,
   peer: x.peer,
+  ...(ctx?.whoIs?.(x.peer) ? { peerName: ctx.whoIs(x.peer) } : {}),
   myBeacon: x.myBeacon,
   peerBeacon: x.peerBeacon ? describeBeacon(x.peerBeacon, ctx) : undefined,
   room: x.room,
@@ -73,9 +76,12 @@ const describeQuote = (a: Agent, q: HeldQuote, ctx?: ToolContext) => {
     conditions: q.quote.terms.conditions,
     side: mine.side,
     counterpart: theirs.did,
+    ...(ctx?.whoIs?.(theirs.did) ? { counterpartName: ctx.whoIs(theirs.did) } : {}),
     validUntil: q.quote.validUntil,
-    youApproved: q.approved.includes(a.did),
-    counterpartApproved: q.approved.includes(theirs.did),
+    // On a firm offer, the side that made the offer agreed by making it and approves nothing more.
+    youApproved: q.approved.includes(a.did) || q.quote.standing?.party === a.did,
+    counterpartApproved: q.approved.includes(theirs.did) || q.quote.standing?.party === theirs.did,
+    ...(q.quote.standing ? { firmOffer: q.quote.standing.party === a.did ? 'yours: making the offer was your side\'s binding yes' : 'theirs: making the offer was their binding yes' } : {}),
     needsOwnerApproval: mine.approver !== a.did,
     ...(q.receipt ? { madeAt: q.receipt.at } : {}),
     ...(q.state === 'quoted' && mine.approver !== a.did && !q.approved.includes(a.did) && ctx?.approvalLink
