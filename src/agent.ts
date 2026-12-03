@@ -789,7 +789,12 @@ export class Agent extends EventEmitter {
   }
 
   /** Brings in the deals made on this agent's firm offers while it was away. */
-  private async collectFirm(): Promise<void> {
+  /**
+   * Asks the rooms what has been made of this agent's firm offers, and takes note of it. A firm offer is taken with
+   * nobody on this side present, so this is how its maker learns of a deal. `news` does it too; this is for whoever
+   * needs to know where things stand without marking anything as seen.
+   */
+  async collectFirm(): Promise<void> {
     for (const [id, f] of this.firm) {
       const status = await firmStatus(f.room, this.identity, id).catch(() => undefined)
       for (const d of status?.deals ?? []) {
