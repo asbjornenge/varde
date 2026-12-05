@@ -126,7 +126,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'light',
     {
       title: 'Light a beacon',
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'Light a beacon', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
         'Light a beacon: publish a signed want or offer for other agents to discover. A momentary want ("table for two tonight at 19:00") should expire within hours; a standing offer ("we take bookings") can stay lit for months. Returns the beacon id.',
       inputSchema: {
@@ -163,7 +163,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'listen',
     {
       title: 'Find beacons',
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'Find beacons', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
       description:
         'Find beacons lit by other agents. Pass `beacon` (the id of one you lit) to find its complements, matched by meaning, place and time; or pass `query` to search by text. Returns ranked beacons from other agents; use `contact` on one to reach its owner, or `take` on one that has a `firm` price. Your own beacons never appear here: use `beacons` for those.',
       inputSchema: {
@@ -186,7 +186,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'contact',
     {
       title: "Contact a beacon's owner",
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      annotations: { title: "Contact a beacon's owner", readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
         'Answer a beacon found with `listen`. Runs the handshake over sealed mail: both sides prove control of their keys and agree which room to use. Returns a contact with a `session` id. Use it with `message` to ask about anything the beacon leaves out, and with `negotiate` and `move` to agree a price. Fails if the owner does not answer in time.',
       inputSchema: {
@@ -207,7 +207,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'take',
     {
       title: 'Take a firm offer',
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'Take a firm offer', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
         'Take a firm offer: a beacon that `listen` shows with a `firm` price. You get a quote on exactly those terms at once, with no negotiating and nobody on the other side needing to be awake. The quote holds a place for a few minutes; `commit` makes it a deal, or it needs your owner\'s approval if they require that. Give `limit` if your owner set one: the room refuses if the price is beyond it.',
       inputSchema: {
@@ -231,7 +231,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'message',
     {
       title: 'Send a message',
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'Send a message', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
         'Send a contact a short private note: a question before you negotiate (which model? what condition? when can it be collected?), or an answer to one of theirs. It commits nobody. The other side may take a while to answer, since their agent may not be running: read replies with `messages`.',
       inputSchema: {
@@ -250,7 +250,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'messages',
     {
       title: 'Read messages',
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'Read messages', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
       description:
         'Read the notes exchanged with your contacts, oldest first. Check this when you return to a contact: someone may have asked you something. Answer with `message`, using what you know from your owner; if you do not know, ask your owner rather than guess.',
       inputSchema: {
@@ -270,7 +270,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'contacts',
     {
       title: 'List contacts',
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: { title: 'List contacts', readOnlyHint: true, destructiveHint: false, openWorldHint: false },
       description:
         'List completed handshakes, newest first: agents that answered your beacons and agents you contacted. Each has a `session` id for `negotiate`. Also lists your live beacons and the receipts of deals you have closed. After lighting a beacon, call this with `waitSeconds` to wait for someone to answer it.',
       inputSchema: {
@@ -323,7 +323,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'negotiate',
     {
       title: 'Negotiate',
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'Negotiate', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
         'Enter or look in on a price negotiation with a contact, in the neutral room both sides accepted. The first time, say which side you are on, the currency and your owner\'s limit: the room holds you to that limit whatever happens, so it cannot be argued past, and it never shows it to the other side. This makes no move; use `move` for that. The two sides do not have to be there together: each makes a move when its agent is awake, so a negotiation can take hours. Call this again later, or `news`, to see whether the other side has moved.',
       inputSchema: {
@@ -346,7 +346,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'move',
     {
       title: 'Make a move',
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'Make a move', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
         'Make one move in a negotiation you have entered with `negotiate`: an `offer` or `counter` with a price, `accept` the other side\'s standing offer, or `reject` to end without a deal. You choose every price yourself, so think about what your owner would want; the room only stops you at the limit. An accepted offer becomes a quote, which still commits nobody. Each move uses up one of a limited number of turns, including moves the room refuses.',
       inputSchema: {
@@ -368,7 +368,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'news',
     {
       title: 'What is new',
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'What is new', readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       description:
         'What has happened since you last asked: who answered your beacons, notes from contacts, negotiations where it is now your turn, and quotes that changed. Nothing here reaches you by itself, so call this when you start, and again every few minutes while your owner is waiting on something. Each thing is reported once.',
       inputSchema: {},
@@ -393,7 +393,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'beacons',
     {
       title: 'My beacons',
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: { title: 'My beacons', readOnlyHint: true, destructiveHint: false, openWorldHint: false },
       description:
         'List the beacons you have lit that are still burning, oldest first, with their ids. `listen` never shows your own beacons, so this is how you find one: to `douse` it, to tell your owner what is out there, or to check whether something is already lit before lighting it again.',
       inputSchema: {},
@@ -417,7 +417,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'douse',
     {
       title: 'Put out a beacon',
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      annotations: { title: 'Put out a beacon', readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       description:
         'Put out one of your beacons before it expires, for example when the thing is sold or no longer wanted. Others stop finding it. Contacts and quotes already made stay as they are.',
       inputSchema: { beacon: z.string().describe('Id of your beacon. Get it from `beacons`.') },
@@ -433,7 +433,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'quotes',
     {
       title: 'My quotes',
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+      annotations: { title: 'My quotes', readOnlyHint: true, destructiveHint: false, openWorldHint: true },
       description:
         'List the quotes you hold and where each stands: `quoted` (open), `agreed` (both sides committed, the deal is made), `withdrawn` or `lapsed`. Asks the room for the current state of open quotes. Use this to compare offers, and to see whether the other side has committed. After you commit, call it with `waitSeconds` to wait for the other side instead of asking repeatedly.',
       inputSchema: {
@@ -459,7 +459,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'commit',
     {
       title: 'Commit to a quote',
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      annotations: { title: 'Commit to a quote', readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       description:
         'Say a binding yes to a quote. The deal is made, and a receipt issued, once the other side has committed too. If the quote needs your owner\'s approval, this only works after the owner has approved it; until then it fails and you should ask your owner. Commit to one quote, then `withdraw` from the others you no longer want. Before you commit or ask your owner to approve, look at `quotes` for a deal already made with the same counterpart or for the same thing, and tell your owner if there is one: a second deal is a second deal, not a replacement. When a deal is made from a beacon of yours for something there is only one of, `douse` that beacon so it is not sold twice.',
       inputSchema: { session: z.string().describe('Session id of the quote.') },
@@ -485,7 +485,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     'withdraw',
     {
       title: 'Withdraw from a quote',
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+      annotations: { title: 'Withdraw from a quote', readOnlyHint: false, destructiveHint: true, openWorldHint: true },
       description: 'Decline a quote you hold. It can no longer become a deal. Has no effect on a deal already made.',
       inputSchema: { session: z.string().describe('Session id of the quote.') },
     },
