@@ -40,7 +40,7 @@ export interface ToolContext {
    * Whether the host lets this be lit at all. Return a reason to refuse, or nothing to allow. A host that answers
    * for what is put up through it uses this to turn away what it does not carry.
    */
-  mayLight?: (what: string, tags: string[]) => string | undefined
+  mayLight?: (what: string, tags: string[]) => string | undefined | Promise<string | undefined>
   /** True for a beacon the host has taken down: it is not shown to the agent, and cannot be answered or taken through this host. */
   takenDown?: (id: string) => boolean
   /**
@@ -164,7 +164,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
       run(async () => {
         const a = await ctx.agent()
         const geo = lat !== undefined && lon !== undefined ? { lat, lon, radiusKm } : undefined
-        const refused = ctx.mayLight?.(what, tags ?? [])
+        const refused = await ctx.mayLight?.(what, tags ?? [])
         if (refused) throw new Error(refused)
         const no = firm ? ctx.mayOfferFirm?.(a, firm.side, firm.price) : undefined
         if (no) throw new Error(no)
