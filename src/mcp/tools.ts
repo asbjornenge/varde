@@ -37,6 +37,13 @@ export interface ToolContext {
    */
   litNote?: (beacon: Beacon, id: string) => string | undefined
   /**
+   * Whether the host lets this be lit at all. Return a reason to refuse, or nothing to allow. A host that answers
+   * for what is put up through it uses this to turn away what it does not carry.
+   */
+  mayLight?: (what: string, tags: string[]) => string | undefined
+  /** True for a beacon the host has taken down: it is not shown to the agent, and cannot be answered or taken through this host. */
+  takenDown?: (id: string) => boolean
+  /**
    * Who stands behind a beacon, if the host can vouch for it: for example the
    * account whose repository the beacon was published in. Shown beside the beacon.
    */
@@ -157,6 +164,8 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
       run(async () => {
         const a = await ctx.agent()
         const geo = lat !== undefined && lon !== undefined ? { lat, lon, radiusKm } : undefined
+        const refused = ctx.mayLight?.(what, tags ?? [])
+        if (refused) throw new Error(refused)
         const no = firm ? ctx.mayOfferFirm?.(a, firm.side, firm.price) : undefined
         if (no) throw new Error(no)
         const { id, beacon } = await a.light({ what, intent, tags, ttlMs: ttlHours * 60 * 60_000, scope: { where, geo, from, until }, firm })
@@ -184,7 +193,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
       run(async () => {
         if (!beacon && !query) throw new Error('give either `beacon` or `query`')
         const matches = await (await ctx.agent()).listen({ beacon, text: query, intent, where, limit })
-        return { note: UNTRUSTED, matches: matches.map((m) => ({ score: m.score, ...describeBeacon(m.beacon, ctx) })) }
+        return { note: UNTRUSTED, matches: matches.filter((m) => !ctx.takenDown?.(beaconId(m.beacon))).map((m) => ({ score: m.score, ...describeBeacon(m.beacon, ctx) })) }
       }),
   )
 
@@ -203,7 +212,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     ({ beacon, as }) =>
       run(async () => {
         const a = await ctx.agent()
-        const found = await a.find(beacon)
+        const found = ctx.takenDown?.(beacon) ? undefined : await a.find(beacon)
         if (!found) throw new Error('no live beacon with that id on the relay')
         return describeContact(await a.contact(found, { as }), ctx)
       }),
@@ -225,7 +234,7 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
     ({ beacon, limit, as }) =>
       run(async () => {
         const a = await ctx.agent()
-        const found = await a.find(beacon)
+        const found = ctx.takenDown?.(beacon) ? undefined : await a.find(beacon)
         if (!found) throw new Error('no live beacon with that id on the relay')
         const held = await a.take(found, { limit, as })
         const q = describeQuote(a, held, ctx)
