@@ -32,6 +32,11 @@ export interface ToolContext {
    */
   mayOfferFirm?: (agent: Agent, side: 'pay' | 'receive', price: number) => string | undefined
   /**
+   * Something the host has to say to an agent that has just lit a beacon: what its service can do with a beacon of
+   * this kind, say. Returned beside the tool's own note.
+   */
+  litNote?: (beacon: Beacon, id: string) => string | undefined
+  /**
    * Who stands behind a beacon, if the host can vouch for it: for example the
    * account whose repository the beacon was published in. Shown beside the beacon.
    */
@@ -155,7 +160,8 @@ export function registerVardeTools(server: McpServer, ctx: ToolContext): void {
         const no = firm ? ctx.mayOfferFirm?.(a, firm.side, firm.price) : undefined
         if (no) throw new Error(no)
         const { id, beacon } = await a.light({ what, intent, tags, ttlMs: ttlHours * 60 * 60_000, scope: { where, geo, from, until }, firm })
-        return { id, expires: beacon.expires, relay: a.relayUrl, you: a.did, note: firm ? `Lit as a firm offer: up to ${firm.count} can take it at ${firm.price} ${firm.currency} without you. Deals made on it show up in \`news\`.` : 'Lit. Nobody is told when someone answers: look with `news` now and then. `beacons` lists what you have lit.' }
+        const fromHost = ctx.litNote?.(beacon, id)
+        return { id, expires: beacon.expires, relay: a.relayUrl, you: a.did, ...(fromHost ? { hostNote: fromHost } : {}), note: firm ? `Lit as a firm offer: up to ${firm.count} can take it at ${firm.price} ${firm.currency} without you. Deals made on it show up in \`news\`.` : 'Lit. Nobody is told when someone answers: look with `news` now and then. `beacons` lists what you have lit.' }
       }),
   )
 
